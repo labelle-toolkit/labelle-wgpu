@@ -4,23 +4,10 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // `wgpu_native_zig` is `lazy = true` in build.zig.zon. Zig 0.16
-    // enforces this strictly — calling `b.dependency` on a lazy dep
-    // panics with "must use the lazyDependency function instead".
-    // Switch to `b.lazyDependency` and only wire wgpu-dependent
-    // imports when the dep is materialized.
-    //
-    // KNOWN BLOCKER (out of scope for #220, see PR body): upstream
-    // `apotema/wgpu_native_zig` @ fb54d9c8 is itself not yet Zig 0.16
-    // compatible. Its own `build.zig` calls `linkFramework`,
-    // `addLibraryPath`, `addObjectFile` directly on `*Compile`, which
-    // 0.16 moved onto `*Build.Module`. The 0.16 build-runner compiles
-    // every transitive `build.zig` upfront, so any `zig build` (or
-    // even `zig build --help`) errors out on those upstream sites
-    // until the fork is rebased. This patch keeps the assembler-side
-    // surface consistent with PR #218's sweep so the migration is
-    // ready to merge as soon as upstream catches up.
-    const wgpu_dep_opt = b.lazyDependency("wgpu_native_zig", .{ .target = target, .optimize = optimize });
+    // `wgpu_native_zig` is `lazy = true` in build.zig.zon, so it is resolved
+    // with `b.dependencyLazy` and the wgpu-dependent imports are only wired
+    // when the dependency is materialized.
+    const wgpu_dep_opt: ?*std.Build.Dependency = b.dependencyLazy("wgpu_native_zig", .{ .target = target, .optimize = optimize }) catch null;
     const zglfw_dep = b.dependency("zglfw", .{ .target = target, .optimize = optimize });
 
     const wgpu_mod_opt: ?*std.Build.Module = if (wgpu_dep_opt) |d| d.module("wgpu") else null;
@@ -167,7 +154,7 @@ pub fn build(b: *std.Build) void {
         // labelle-core is resolved LAZILY here (and gated on the lazy wgpu dep,
         // since window.zig imports wgpu) so a normal `zig build` never fetches it.
         // Link the GLFW artifact explicitly for the contract suite's calls.
-        if (b.lazyDependency("labelle_core", .{ .target = target, .optimize = optimize })) |core_dep| {
+        if (b.dependencyLazy("labelle_core", .{ .target = target, .optimize = optimize })) |core_dep| {
             const core_mod = core_dep.module("labelle-core");
             const contract_check_mod = b.createModule(.{
                 .root_source_file = b.path("src/contract_check.zig"),
@@ -190,6 +177,6 @@ pub fn build(b: *std.Build) void {
             } else {
                 test_step.dependOn(&contract_check.step);
             }
-        }
+        } else |_| {}
     }
 }

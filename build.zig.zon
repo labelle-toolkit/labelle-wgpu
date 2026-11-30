@@ -2,7 +2,7 @@
     .fingerprint = 0x993952ebf33b101a,
     .name = .labelle_wgpu,
     .version = "0.3.0",
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // labelle-core supplies the window/input/render contracts + behavioral
         // conformance suites the test-only `src/contract_check.zig` compile-proves
@@ -24,8 +24,8 @@
             .lazy = true,
         },
         .zglfw = .{
-            .url = "git+https://github.com/zig-gamedev/zglfw#51003c105d23db378bb59ce415a387b22f1b0892",
-            .hash = "zglfw-0.10.0-dev-zgVDNIy4IQDJNRy4jrP1As-SZxfJpuWhU1iJ-wBab_VD",
+            .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
+            .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
         // Shared audio engine (pluggable-backends RFC, Phase 2). The wgpu
         // backend's `src/audio.zig` collapses its duplicated overflow-safe WAV
