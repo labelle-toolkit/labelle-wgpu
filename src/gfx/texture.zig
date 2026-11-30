@@ -39,7 +39,7 @@ const CompressedInfo = struct {
     block_y: u8,
 };
 
-var textures: [MAX_TEXTURES]TextureSlot = [_]TextureSlot{.{}} ** MAX_TEXTURES;
+var textures: [MAX_TEXTURES]TextureSlot = @splat(.{});
 var next_texture_id: u32 = 1;
 
 // Zig 0.16 removed `std.fs.cwd()` in favour of `std.Io.Dir.cwd()`, which
@@ -186,8 +186,7 @@ const AstcUpload = struct {
 /// the upload agree on which blobs are acceptable.
 fn astcBlockSupported(block_x: u8, block_y: u8) bool {
     return switch ((@as(u16, block_x) << 8) | block_y) {
-        0x0404, 0x0504, 0x0505, 0x0605, 0x0606, 0x0805, 0x0806, 0x0808,
-        0x0a05, 0x0a06, 0x0a08, 0x0a0a, 0x0c0a, 0x0c0c => true,
+        0x0404, 0x0504, 0x0505, 0x0605, 0x0606, 0x0805, 0x0806, 0x0808, 0x0a05, 0x0a06, 0x0a08, 0x0a0a, 0x0c0a, 0x0c0c => true,
         else => false,
     };
 }
@@ -425,11 +424,11 @@ pub fn decodePng(data: []const u8, allocator: std.mem.Allocator) ?DecodedImage {
 
     // Palette (color type 3): up to 256 RGB entries + optional per-index alpha.
     var palette: [256][3]u8 = undefined;
-    var palette_alpha: [256]u8 = [_]u8{255} ** 256;
+    var palette_alpha: [256]u8 = @splat(255);
     var palette_len: usize = 0;
 
     // Concatenated IDAT payload (the zlib stream). Owned here, freed below.
-    var idat: std.ArrayListUnmanaged(u8) = .empty;
+    var idat: std.ArrayList(u8) = .empty;
     defer idat.deinit(allocator);
 
     // Walk chunks: 4-byte length, 4-byte type, length bytes data, 4-byte CRC.
