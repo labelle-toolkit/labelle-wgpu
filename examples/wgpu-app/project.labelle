@@ -3,9 +3,10 @@
     // built via the assembler in CI to lock the wgpu manifest/fragments →
     // buildable+correctly-linked project pipeline (the coverage that lived in
     // labelle-assembler's examples/wgpu before wgpu was slimmed out of it).
-    // `.backend = .wgpu` resolves to THIS repo (the flip / local-sibling fallback).
+    // Build the backend from this checkout so CI exercises the PR's code.
     .name = "wgpu_app",
     .backend = .wgpu,
+    .backend_package = .{ .name = "wgpu", .repo = "local:../.." },
     .y_axis = .up,
     .ecs = .mock,
     .core_version = "1.23.0",

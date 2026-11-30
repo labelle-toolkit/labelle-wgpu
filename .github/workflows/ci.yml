@@ -64,8 +64,8 @@ jobs:
   # wgpu manifest/fragments → buildable+correctly-linked project pipeline — the
   # coverage that lived in labelle-assembler's examples/wgpu before wgpu was
   # slimmed out of it. macOS so the frameworks link for real. The app pins
-  # released core/engine/gfx (fetched) + the assembler/cli as siblings (the flip
-  # is unreleased, built from main).
+  # released core/engine/gfx and builds the assembler and CLI from sibling
+  # checkouts pinned to releases compatible with the Zig 0.16 toolchain.
   assembler-integration:
     name: wgpu-app via assembler (macOS Metal)
     if: ${{ github.event_name == 'pull_request' }}
@@ -77,26 +77,19 @@ jobs:
         with:
           path: labelle-wgpu
           persist-credentials: false
-      - name: Checkout labelle-assembler (main)
+      - name: Checkout labelle-assembler
         uses: actions/checkout@v4
         with:
           repository: labelle-toolkit/labelle-assembler
-          ref: main
+          ref: v0.127.1
           path: labelle-assembler
           persist-credentials: false
-      - name: Checkout labelle-cli (main)
+      - name: Checkout labelle-cli
         uses: actions/checkout@v4
         with:
           repository: labelle-toolkit/labelle-cli
-          ref: main
+          ref: v4.1.3
           path: labelle-cli
-          persist-credentials: false
-      - name: Checkout labelle-gui for the labelle-cli build
-        uses: actions/checkout@v4
-        with:
-          repository: labelle-toolkit/labelle-gui
-          ref: main
-          path: labelle-cli/zig-pkg/labelle-gui
           persist-credentials: false
       - uses: mlugg/setup-zig@v2
         with:
