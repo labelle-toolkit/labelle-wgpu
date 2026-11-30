@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Install GLFW deps (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Cache Zig artifacts
         uses: actions/cache@v4
         with:
@@ -100,7 +100,7 @@ jobs:
           persist-credentials: false
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Build labelle-assembler
         run: cd labelle-assembler && zig build
       - name: Build labelle-cli
