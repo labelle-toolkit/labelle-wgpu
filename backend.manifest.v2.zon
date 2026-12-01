@@ -29,10 +29,11 @@
     .id = "labelle.wgpu",
 
     // Same set as the v1 manifest (see its comments): GPU-native ASTC
-    // decode/upload (#341), GLFW gamepad polling and frame readback for
-    // `takeScreenshot`. A non-empty set opts into resolve-time capability
-    // enforcement; v2 must not drop capability negotiation.
-    .capabilities = .{ .compressed_textures, .gamepad_polling, .screenshots },
+    // decode/upload (#341), GLFW gamepad polling, frame readback for
+    // `takeScreenshot`, and OGG/MP3 audio through the `decodeAudio`/`uploadSound`
+    // loader seam (labelle-audio-decode). A non-empty set opts into resolve-time
+    // capability enforcement; v2 must not drop capability negotiation.
+    .capabilities = .{ .compressed_textures, .gamepad_polling, .screenshots, .audio_ogg },
 
     // root_alias defaults to `backend_<name>`, so the generated root imports
     // these as `backend_gfx`/`backend_input`/… exactly as the enum path does.

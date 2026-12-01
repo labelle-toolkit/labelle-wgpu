@@ -15,13 +15,13 @@ pub fn build(b: *std.Build) void {
     const glfw_artifact = zglfw_dep.artifact("glfw");
 
     // Shared audio engine (pluggable-backends RFC, Phase 2). `src/audio.zig`
-    // now forwards to `labelle_audio.Mixer(NullSink)` — wgpu has no real OS
-    // device, so it injects the shared `NullSink` and pumps the i16 mix manually
-    // via `mixOutput`. Wired into the `audio` module (and the host audio test
-    // module) under the `labelle-audio` import key. The mixer/decoder are pure
-    // Zig, so this resolves on every target.
+    // forwards to `labelle_audio.Mixer(audio_device)` (miniaudio sink) and to
+    // the OGG/MP3/WAV decoders + resampler in `labelle-audio-decode`. Both
+    // modules come from the SAME dependency instance: the decode module imports
+    // the base one by name, so one instance keeps each file in one module.
     const labelle_audio_dep = b.dependency("labelle_audio", .{ .target = target, .optimize = optimize });
     const labelle_audio_mod = labelle_audio_dep.module("labelle-audio");
+    const labelle_audio_decode_mod = labelle_audio_dep.module("labelle-audio-decode");
 
     // ── Gfx backend module ──────────────────────────────────────────
     // `link_libc = true` so the legacy `loadTexture` path-based loader
@@ -44,19 +44,18 @@ pub fn build(b: *std.Build) void {
     input_mod.addImport("zglfw", zglfw_mod);
 
     // ── Audio backend module ────────────────────────────────────────
-    // `link_libc = true` so the path-based `loadSound`/`loadMusic` shim can
-    // call libc `fopen` / `fread` / `fclose`. See the rationale block above
-    // `readFileBytes` in src/audio.zig.
+    // `link_libc = true` for the path-based `loadSound`/`loadMusic` libc
+    // file-read shim (see `readFileBytes` in src/audio.zig) and for miniaudio.
+    // `wireAudio` adds the shared mixer + decoders and the miniaudio playback
+    // device (C TU + per-OS system libs, which propagate to whatever exe
+    // imports this module — the generated app needs no extra link lines).
     const audio_mod = b.addModule("audio", .{
         .root_source_file = b.path("src/audio.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
-    // Shared WAV decode + PCM mixer (Phase 2). `audio.zig` instantiates
-    // `labelle_audio.Mixer(NullSink)` and forwards every public fn to it.
-    // wgpu has no native audio device dep — the mix is software-pumped.
-    audio_mod.addImport("labelle-audio", labelle_audio_mod);
+    wireAudio(b, audio_mod, target, labelle_audio_mod, labelle_audio_decode_mod);
 
     // ── Window backend module ───────────────────────────────────────
     // `link_libc = true` for libc `getenv`, which reads the `labelle run`
@@ -79,14 +78,12 @@ pub fn build(b: *std.Build) void {
     // ── Re-export native artifacts so consumers can link them ───────
     b.installArtifact(glfw_artifact);
 
-    // ── Audio adapter smoke tests ──────────────────────────────────
-    // The WAV decode / mixer / spinlock / UAF behaviour now lives in (and is
-    // tested by) `labelle-audio` — the #12 overflow regression lock moved with
-    // the parser into `labelle-audio/src/wav.zig`. These thin tests confirm the
-    // wgpu adapter wires the shared `Mixer(NullSink)` correctly (the f32
-    // `mixOutput` shim). They RUN (NullSink needs no device), so the test
-    // module is pinned to `host_target`. The shared mixer is pure Zig, so it
-    // resolves for the host without any native audio dep.
+    // ── Audio adapter tests ────────────────────────────────────────
+    // The mixer / WAV-decode behaviour is tested by `labelle-audio`; these
+    // tests cover the wgpu adapter (loader seam: OGG/MP3 decode + resample,
+    // uploadSound, stale-handle unload, f32 `mixOutput`). Under `zig test` the
+    // adapter uses the headless `NullSink`, so they RUN on the host without
+    // opening a device; the test module is pinned to `host_target`.
     const host_target = b.resolveTargetQuery(.{});
     const audio_test_mod = b.createModule(.{
         .root_source_file = b.path("src/audio.zig"),
@@ -95,8 +92,33 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     const labelle_audio_host_dep = b.dependency("labelle_audio", .{ .target = host_target, .optimize = optimize });
-    audio_test_mod.addImport("labelle-audio", labelle_audio_host_dep.module("labelle-audio"));
+    wireAudio(
+        b,
+        audio_test_mod,
+        host_target,
+        labelle_audio_host_dep.module("labelle-audio"),
+        labelle_audio_host_dep.module("labelle-audio-decode"),
+    );
     const audio_tests = b.addTest(.{ .root_module = audio_test_mod });
+
+    // ── Audio device probe (`zig build audio-probe`) ────────────────
+    // Plays the OGG fixture through the REAL miniaudio device for ~1 s and
+    // reports the frames the device pulled (exit 2 when none, e.g. no audio
+    // hardware). Not part of `test` (CI runners have no sound card), but the
+    // test step compiles it for the requested target, which compile-proves the
+    // shipped (non-test) audio module + device code, cross targets included.
+    const audio_probe = b.addExecutable(.{
+        .name = "audio-probe",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/audio_probe.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "audio", .module = audio_mod }},
+        }),
+    });
+    const probe_step = b.step("audio-probe", "Play a sound on the real output device and report frames consumed");
+    probe_step.dependOn(&b.addRunArtifact(audio_probe).step);
 
     // ── Unit tests for the CPU image decoders (PNG/BMP/TGA) ─────────
     // gfx.zig only imports `std` (the `wgpu` import is gated behind the
@@ -143,6 +165,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(gfx_tests).step);
     test_step.dependOn(&b.addRunArtifact(astc_run).step);
     test_step.dependOn(&b.addRunArtifact(screenshot_run).step);
+    test_step.dependOn(&audio_probe.step);
 
     // ── Input tests (gamepad mapping + edge detection) ──────────────
     // The tests build GLFW state structs by hand and never call into GLFW, but
@@ -195,6 +218,7 @@ pub fn build(b: *std.Build) void {
                     .{ .name = "window", .module = window_mod },
                     .{ .name = "input", .module = input_mod },
                     .{ .name = "gfx", .module = gfx_mod },
+                    .{ .name = "audio", .module = audio_mod },
                 },
             });
             const contract_check = b.addTest(.{ .root_module = contract_check_mod });
@@ -208,5 +232,45 @@ pub fn build(b: *std.Build) void {
                 test_step.dependOn(&contract_check.step);
             }
         } else |_| {}
+    }
+}
+
+/// The audio module's imports and native side: the shared mixer + decoders
+/// (`labelle-audio`, `labelle-audio-decode`, from one dependency instance) and
+/// the miniaudio playback device — `src/audio_device.c` compiles the vendored
+/// `libs/miniaudio/miniaudio.h` (v0.11.25, the header labelle-bgfx vendors)
+/// plus a small C ABI that `src/audio_device.zig` declares as externs, so no
+/// translate-c step is needed. The system libraries mirror labelle-bgfx's
+/// `wireMiniaudio`.
+fn wireAudio(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    labelle_audio_mod: *std.Build.Module,
+    labelle_audio_decode_mod: *std.Build.Module,
+) void {
+    mod.addImport("labelle-audio", labelle_audio_mod);
+    mod.addImport("labelle-audio-decode", labelle_audio_decode_mod);
+    mod.addIncludePath(b.path("libs/miniaudio"));
+    mod.addCSourceFile(.{ .file = b.path("src/audio_device.c"), .flags = &.{"-std=c99"} });
+    switch (target.result.os.tag) {
+        .macos => {
+            mod.linkFramework("CoreAudio", .{});
+            mod.linkFramework("AudioToolbox", .{});
+            mod.linkFramework("CoreFoundation", .{});
+        },
+        .linux => {
+            // miniaudio dlopen()s ALSA / PulseAudio / JACK at runtime, so no
+            // audio dev packages are needed to build — only libdl/pthread/m.
+            mod.linkSystemLibrary("dl", .{});
+            mod.linkSystemLibrary("pthread", .{});
+            mod.linkSystemLibrary("m", .{});
+        },
+        .windows => {
+            // WASAPI / DirectSound through COM; the rest is loaded at runtime.
+            mod.linkSystemLibrary("ole32", .{});
+            mod.linkSystemLibrary("user32", .{});
+        },
+        else => {},
     }
 }

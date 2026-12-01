@@ -1,73 +1,69 @@
-/// WebGPU audio backend — satisfies the engine AudioInterface(Impl) contract.
+/// WebGPU audio backend — satisfies the engine AudioInterface(Impl) contract
+/// and the audio-loader seam (`decodeAudio` / `uploadSound` / `unloadSound`).
 ///
-/// Phase 2 of the pluggable-backends RFC (fan-out of the bgfx pilot): the WAV
-/// decode + PCM mixer + slot management that this file used to reimplement
-/// (~290 lines here, plus the ~415-line `wav_parser.zig`) now live in the
-/// shared `labelle-audio` package. This file is a thin adapter.
+/// A thin adapter over the shared `labelle-audio` package (pluggable-backends
+/// RFC, Phase 2): the PCM mixer, slot management and WAV decode live in
+/// `labelle_audio.Mixer`, the OGG (stb_vorbis) / MP3 (dr_mp3) decoders and the
+/// resampler in `labelle-audio-decode`.
 ///
-/// WebGPU has no audio API and there is **no real OS playback device** behind
-/// this backend — nothing pumps a device callback. So this adapter instantiates
-/// the shared mixer over the shared `NullSink`:
+/// ## Output device
 ///
-///   * `Mixer(NullSink)` is fully usable software-pumped: `loadSoundFromMemory`
-///     / `playSound` / `mix` etc. all work without a device thread. `NullSink`
-///     records the mix callback (`ensureStarted`) but never invokes it, so the
-///     host is responsible for pulling mixed samples — exactly the old wgpu
-///     contract, where higher-level code fed mixed PCM to the real device.
-///   * Every `pub fn` below forwards to `Audio.*`, preserving wgpu's public
-///     audio API names + signatures verbatim (the engine/assembler call them by
-///     name).
-///   * The only wgpu-specific logic that remains is the libc file-read shim
-///     behind the path-based `loadSound`/`loadMusic` and the f32 `mixOutput`
-///     adapter (see below).
+/// WebGPU has no audio API, so the sink is a miniaudio playback device (see
+/// `src/audio_device.zig` / `src/audio_device.c`) — the same library, version
+/// and s16 / 2 ch / 48 kHz format labelle-bgfx, the other GLFW backend, uses.
+/// The device's audio thread pulls the mix; the device opens lazily on the
+/// first load/play. Without audio hardware (headless CI) the open fails once
+/// with a warning and the mixer keeps working silently.
 ///
-/// ## i16 vs f32
+/// Before this, the adapter used `Mixer(NullSink)`: `NullSink` never invokes
+/// the mix callback and nothing called `mixOutput`, so wgpu produced no sound.
 ///
-/// The shared mixer is **i16**; wgpu's old mixer was f32. wgpu's f32 mix output
-/// was software-only and had **no consumer** anywhere in the assembler, the
-/// templates, or the engine wiring (`mixOutput` is referenced nowhere outside
-/// this file), so collapsing onto the i16 mixer loses nothing. To keep the
-/// public `mixOutput(output: []f32, frame_count: usize)` signature byte-for-byte
-/// (it's part of wgpu's exposed surface), the adapter mixes into a small i16
-/// scratch buffer and converts to normalized [-1, 1] f32 — the same range the
-/// old f32 mixer produced. If a future device path needs to consume mixed f32
-/// directly at scale, lift the conversion into the shared mixer (see the
-/// `TODO(f32)` in `labelle-audio/src/device_sink.zig`) rather than re-growing a
-/// per-backend mixer here.
+/// Unit tests (`builtin.is_test`) still use `NullSink`, so `zig build test`
+/// never opens a real device; the `audio-probe` build step exercises it.
 ///
-/// Thread-safety, the unload/mix UAF fix, the spinlock, mono→stereo
-/// duplication, and the overflow-safe WAV decode are all provided by the shared
-/// mixer (see `labelle-audio/src/mixer.zig` + `wav.zig`); nothing about that
-/// behaviour changes here.
+/// ## Sample rate
+///
+/// The mixer does not resample, so everything is converted to the device rate
+/// (48 kHz) before it reaches the mixer: `decodeAudio` resamples on the asset
+/// worker, `uploadSound` resamples a hand-built `DecodedAudio` at another rate,
+/// and the legacy path loaders decode + resample too.
+///
+/// Thread-safety, the unload/mix UAF fix, the spinlock and mono→stereo
+/// duplication are provided by the shared mixer (`labelle-audio/src/mixer.zig`).
 // Contract-version tags (labelle-assembler#453 item 1). The assembler emits
 // directional `@compileError` version asserts in the generated game's main.zig
 // comparing these against labelle-core's `*_CONTRACT_VERSION` consts. v1 is the
-// initial revision of each contract. wgpu satisfies the playback contract
-// (software-pumped `Mixer(NullSink)`), but NOT the audio-loader contract: that
-// seam is `decodeAudio`/`uploadSound` on the backend audio module (the generated
-// AudioBackendAdapter calls them), and wgpu exposes only the legacy path-based
-// `loadSound`/`loadMusic` wrappers — no `decodeAudio`/`uploadSound`. So the
-// loader target is intentionally NOT declared (codex, PR #2).
+// initial revision of each contract. The loader target is declared now that
+// `decodeAudio` / `uploadSound` / `unloadSound(Sound)` exist (the generated
+// AudioBackendAdapter calls them).
 pub const targets_audio_playback_contract: u32 = 1;
+pub const targets_audio_loader_contract: u32 = 1;
 const std = @import("std");
+const builtin = @import("builtin");
 const labelle_audio = @import("labelle-audio");
+const shared_decode = @import("labelle-audio-decode");
+const audio_device = @import("audio_device.zig");
 
-/// The shared PCM mixer, parameterized by the shared `NullSink` (wgpu has no
-/// real OS device — it's software-pumped via `mixOutput`). Owns WAV decode +
-/// slot arrays + the spinlock + the full AudioInterface surface; the public fns
-/// below forward to it.
-const Audio = labelle_audio.Mixer(labelle_audio.NullSink);
+/// The device sink: the real miniaudio device in shipped builds, the shared
+/// headless `NullSink` under `zig test` (no hardware access from unit tests).
+const Sink = if (builtin.is_test) labelle_audio.NullSink else audio_device;
+
+/// The shared PCM mixer over `Sink`. Owns the slot arrays, the spinlock and the
+/// full AudioInterface surface; the public fns below forward to it.
+const Audio = labelle_audio.Mixer(Sink);
+
+/// The rate the mixer runs at (the device rate). Every PCM buffer is converted
+/// to it before it is registered.
+pub const DEVICE_SAMPLE_RATE: u32 = audio_device.DEVICE_SAMPLE_RATE;
 
 // ── Path-based file-read shim ────────────────────────────────────────
 //
-// The shared mixer is byte-buffer based (`loadSoundFromMemory`), but wgpu's
-// public `loadSound`/`loadMusic` take a file path. Zig 0.16 removed
-// `std.fs.cwd()` in favour of `std.Io.Dir.cwd()`, which requires an `Io`
-// threaded through the call site. Rather than thread `Io` through the backend
-// for a one-shot legacy loader, we read the file via libc `fopen`/`fread`/
-// `fclose` — `link_libc = true` is set on the audio module (see
-// backends/wgpu/build.zig), so libc is available at no extra cost. The decoded
-// bytes are then handed to the shared mixer, which owns decode + ownership.
+// The shared mixer is buffer based, but wgpu's legacy `loadSound`/`loadMusic`
+// take a file path. Zig 0.16 removed `std.fs.cwd()` in favour of
+// `std.Io.Dir.cwd()`, which requires an `Io` threaded through the call site.
+// Rather than thread `Io` through the backend for a one-shot legacy loader, we
+// read the file via libc `fopen`/`fread`/`fclose` (`link_libc = true` is set on
+// the audio module in build.zig).
 
 const SEEK_SET: c_int = 0;
 const SEEK_END: c_int = 2;
@@ -85,7 +81,7 @@ fn readFileBytes(path: [:0]const u8) ?[]u8 {
 
     if (fseek(file, 0, SEEK_END) != 0) return null;
     const file_size_signed = ftell(file);
-    if (file_size_signed < 12) return null; // minimum RIFF/WAVE header
+    if (file_size_signed < 12) return null; // smaller than any WAV/OGG/MP3 header
     if (fseek(file, 0, SEEK_SET) != 0) return null;
     const file_size: usize = @intCast(file_size_signed);
 
@@ -100,19 +96,65 @@ fn readFileBytes(path: [:0]const u8) ?[]u8 {
     return data;
 }
 
-// ── Sound effects ──────────────────────────────────────────────────────
-
-/// Load a WAV file from `path` and register it as a sound effect. Reads the
-/// file via the libc shim, then hands the bytes to the shared mixer (which owns
-/// decode + the PCM). Returns the sound id, or 0 on failure.
-pub fn loadSound(path: [:0]const u8) u32 {
-    const bytes = readFileBytes(path) orelse return 0;
-    defer std.heap.page_allocator.free(bytes);
-    return Audio.loadSoundFromMemory(bytes);
+/// The `labelle-audio-decode` file type for `path`, from its extension
+/// (case-insensitive): "ogg", "mp3", otherwise "wav" — the legacy loaders were
+/// WAV-only, so an unknown extension keeps that behaviour.
+fn fileTypeForPath(path: []const u8) [:0]const u8 {
+    const ext = std.fs.path.extension(path);
+    if (std.ascii.eqlIgnoreCase(ext, ".ogg")) return "ogg";
+    if (std.ascii.eqlIgnoreCase(ext, ".mp3")) return "mp3";
+    return "wav";
 }
 
-pub fn unloadSound(id: u32) void {
+/// Read `path`, decode it by extension and resample it to the device rate.
+/// The returned samples are `page_allocator`-owned; null on any failure.
+fn decodeFile(path: [:0]const u8) ?DecodedAudio {
+    const bytes = readFileBytes(path) orelse return null;
+    defer std.heap.page_allocator.free(bytes);
+    return shared_decode.decodeAudioAt(fileTypeForPath(path), bytes, std.heap.page_allocator, DEVICE_SAMPLE_RATE) catch null;
+}
+
+// ── Sound effects ──────────────────────────────────────────────────────
+
+/// Per-mixer-slot generation, bumped on every unload, so a stale `Sound`
+/// handle (its slot unloaded and possibly reused) is rejected by
+/// `unloadSound(Sound)` instead of tearing down the new sound. Game thread
+/// only, like the rest of the control surface.
+var sound_generations: [labelle_audio.mixer.MAX_SOUNDS]u32 = @splat(0);
+
+fn unloadSoundId(id: u32) void {
+    if (id == 0 or id >= sound_generations.len) return;
     Audio.unloadSound(id);
+    sound_generations[id] +%= 1;
+}
+
+/// Load a WAV, OGG or MP3 file (by extension; anything else is read as WAV)
+/// from `path` and register it as a sound effect at the device rate. Returns
+/// the sound id, or 0 on failure.
+pub fn loadSound(path: [:0]const u8) u32 {
+    const dec = decodeFile(path) orelse return 0;
+    defer std.heap.page_allocator.free(dec.samples);
+    return Audio.loadSoundFromPcm(dec.samples, dec.channels, dec.sample_rate);
+}
+
+/// Unload a sound. Accepts either handle shape:
+///   * `u32` — the legacy id from `loadSound` (what `core.AudioInterface`'s
+///     `unloadSound(id: u32)` forwards);
+///   * `Sound` — the loader-seam handle from `uploadSound` (what the generated
+///     AudioBackendAdapter passes). A stale handle is ignored.
+/// One name for both keeps the existing `unloadSound(id)` callers working
+/// while satisfying the loader contract's `unloadSound(sound)`.
+pub fn unloadSound(handle: anytype) void {
+    const T = @TypeOf(handle);
+    if (T == Sound) {
+        if (handle.slot_index == 0 or handle.slot_index >= sound_generations.len) return;
+        if (sound_generations[handle.slot_index] != handle.generation) return;
+        unloadSoundId(handle.slot_index);
+    } else if (T == u32 or T == comptime_int) {
+        unloadSoundId(handle);
+    } else {
+        @compileError("unloadSound expects a u32 sound id or an audio.Sound, got " ++ @typeName(T));
+    }
 }
 
 pub fn playSound(id: u32) void {
@@ -131,14 +173,72 @@ pub fn setSoundVolume(id: u32, volume: f32) void {
     Audio.setSoundVolume(id, volume);
 }
 
+// ── Audio-loader seam (asset catalog, labelle-engine#447) ─────────────
+//
+// The generated AudioBackendAdapter (labelle-assembler
+// `writeAudioBackendWiring`) calls `decodeAudio` on the asset worker and
+// `uploadSound` / `unloadSound` on the main thread, copying `DecodedAudio`
+// field by field and storing the returned `Sound`.
+
+/// Interleaved i16 PCM `{ samples, sample_rate, channels }` — the shared
+/// labelle-audio type, the field layout the generated adapter copies.
+pub const DecodedAudio = labelle_audio.DecodedAudio;
+
+/// Handle returned by `uploadSound`. `slot_index` IS the mixer sound id, so
+/// `playSound(sound.slot_index)` plays it; `generation` makes
+/// `unloadSound(sound)` ignore a handle whose slot was since unloaded.
+pub const Sound = extern struct {
+    slot_index: u32,
+    generation: u32,
+};
+
+/// Pure CPU decode, safe on the asset worker thread. Forwards to
+/// `labelle-audio-decode` — "wav" (pure Zig), "ogg" (stb_vorbis), "mp3"
+/// (dr_mp3); anything else is `error.AudioUnsupportedFormat` — and resamples
+/// to the device rate here, off the main thread, so `uploadSound` only copies.
+///
+/// `samples` comes from `allocator`; the caller frees it on both the success
+/// and the discard path.
+pub fn decodeAudio(
+    file_type: [:0]const u8,
+    data: []const u8,
+    allocator: std.mem.Allocator,
+) !DecodedAudio {
+    return shared_decode.decodeAudioAt(file_type, data, allocator, DEVICE_SAMPLE_RATE);
+}
+
+/// Main-thread registration: copies `decoded` into the mixer and returns its
+/// handle. Does NOT take ownership of `decoded.samples` (the caller frees it).
+/// PCM at another rate (a hand-built `DecodedAudio`) is resampled first.
+pub fn uploadSound(decoded: DecodedAudio) !Sound {
+    if (decoded.channels == 0 or decoded.channels > 2) return error.AudioInvalidChannels;
+    if (decoded.sample_rate == 0) return error.AudioInvalidSampleRate;
+    if (decoded.samples.len == 0) return error.AudioEmptyPcm;
+    if (decoded.samples.len % decoded.channels != 0) return error.AudioMalformedFrameCount;
+
+    const id = if (decoded.sample_rate == DEVICE_SAMPLE_RATE)
+        Audio.loadSoundFromPcm(decoded.samples, decoded.channels, decoded.sample_rate)
+    else blk: {
+        const alloc = std.heap.page_allocator;
+        const pcm = try shared_decode.resample(alloc, decoded.samples, decoded.channels, decoded.sample_rate, DEVICE_SAMPLE_RATE);
+        defer alloc.free(pcm);
+        break :blk Audio.loadSoundFromPcm(pcm, decoded.channels, DEVICE_SAMPLE_RATE);
+    };
+    // The PCM was validated above, so 0 means every mixer slot is in use (or
+    // the mixer's copy allocation failed).
+    if (id == 0) return error.AudioSlotsExhausted;
+    return .{ .slot_index = id, .generation = sound_generations[id] };
+}
+
 // ── Music (streaming) ──────────────────────────────────────────────────
 
-/// Load a WAV file from `path` and register it as a looping music stream. Same
-/// libc file-read shim as `loadSound`. Returns the music id, or 0 on failure.
+/// Load a WAV, OGG or MP3 file (by extension; anything else is read as WAV)
+/// from `path` and register it as a looping music stream at the device rate.
+/// Returns the music id, or 0 on failure.
 pub fn loadMusic(path: [:0]const u8) u32 {
-    const bytes = readFileBytes(path) orelse return 0;
-    defer std.heap.page_allocator.free(bytes);
-    return Audio.loadMusicFromMemory(bytes);
+    const dec = decodeFile(path) orelse return 0;
+    defer std.heap.page_allocator.free(dec.samples);
+    return Audio.loadMusicFromPcm(dec.samples, dec.channels, dec.sample_rate);
 }
 
 pub fn unloadMusic(id: u32) void {
@@ -179,10 +279,24 @@ pub fn setVolume(volume: f32) void {
     Audio.setVolume(volume);
 }
 
-/// Software mixer: mix all active sounds and music into an output buffer.
-/// `output` is interleaved stereo f32, `frame_count` is the number of stereo
-/// frames. Since wgpu has no real OS device, the host calls this on its own
-/// tick to pull mixed samples (the old contract).
+/// Stop the playback device (joining its audio thread) and free every loaded
+/// sound and music buffer. Optional at shutdown; ids from before are invalid.
+pub fn deinit() void {
+    Audio.deinit();
+    for (&sound_generations) |*g| g.* +%= 1;
+}
+
+/// Cumulative frames the playback device has pulled from the mixer. >0 proves
+/// a real device is running; 0 when no device opened (or under `zig test`).
+pub fn deviceFramesMixed() u64 {
+    return Audio.deviceFramesMixed();
+}
+
+/// Manual pull: mix all active sounds and music into `output` (interleaved
+/// stereo f32, `frame_count` stereo frames). Kept from the device-less
+/// era for headless / offline rendering. It pulls from the SAME mixer the
+/// playback device drives, so calling it while the device runs advances
+/// playback twice — normal games never call it.
 ///
 /// The shared mixer is i16, so we mix `frame_count` stereo frames into a small
 /// i16 scratch buffer (chunked, so an arbitrarily large `frame_count` never
@@ -227,10 +341,9 @@ pub fn mixOutput(output: []f32, frame_count: usize) void {
 
 // ── Tests ─────────────────────────────────────────────────────────────
 //
-// The decode/mixer/spinlock/UAF behaviour is now tested in `labelle-audio`
-// itself. These thin smoke tests confirm the wgpu adapter wires the shared
-// mixer correctly (forwarding + the f32 `mixOutput` shim), exercised headlessly
-// via `NullSink` (no device).
+// The decode/mixer/spinlock/UAF behaviour is tested in `labelle-audio` itself.
+// These tests confirm the wgpu adapter wires it correctly, headlessly: under
+// `zig test` the sink is `NullSink`, so no device is opened.
 
 const testing = std.testing;
 
@@ -249,4 +362,123 @@ test "mixOutput only writes the frames it is asked for" {
     try testing.expectEqual(@as(f32, 0), buf[0]);
     try testing.expectEqual(@as(f32, 0), buf[1]);
     try testing.expectEqual(@as(f32, 9), buf[2]);
+}
+
+// Fixtures copied from labelle-audio's test/fixtures: 440 Hz sines (OGG: 0.05 s
+// mono 8 kHz; MP3: 0.25 s stereo 44.1 kHz).
+const tone_mono_8k_ogg = @embedFile("test_fixtures/tone_mono_8k.ogg");
+const tone_stereo_44k_mp3 = @embedFile("test_fixtures/tone_stereo_44k.mp3");
+
+fn peakOf(samples: []const f32) f32 {
+    var peak: f32 = 0;
+    for (samples) |s| peak = @max(peak, @abs(s));
+    return peak;
+}
+
+test "decodeAudio decodes an OGG and resamples it to the device rate" {
+    const dec = try decodeAudio("ogg", tone_mono_8k_ogg, testing.allocator);
+    defer testing.allocator.free(dec.samples);
+    try testing.expectEqual(@as(u8, 1), dec.channels);
+    try testing.expectEqual(DEVICE_SAMPLE_RATE, dec.sample_rate);
+    // 8 kHz -> 48 kHz: exactly six output frames per source frame.
+    const src = try shared_decode.decodeAudio("ogg", tone_mono_8k_ogg, testing.allocator);
+    defer testing.allocator.free(src.samples);
+    try testing.expectEqual(@as(u32, 8000), src.sample_rate);
+    try testing.expectEqual(@as(usize, 400), src.samples.len); // 0.05 s
+    try testing.expectEqual(src.samples.len * 6, dec.samples.len);
+}
+
+test "decodeAudio decodes an MP3 and resamples it to the device rate" {
+    const dec = try decodeAudio("mp3", tone_stereo_44k_mp3, testing.allocator);
+    defer testing.allocator.free(dec.samples);
+    try testing.expectEqual(@as(u8, 2), dec.channels);
+    try testing.expectEqual(DEVICE_SAMPLE_RATE, dec.sample_rate);
+    try testing.expectEqual(@as(usize, 12000 * 2), dec.samples.len);
+}
+
+test "decodeAudio rejects empty input and unknown formats" {
+    try testing.expectError(error.AudioEmptyInput, decodeAudio("ogg", &.{}, testing.allocator));
+    try testing.expectError(error.AudioUnsupportedFormat, decodeAudio("flac", "not audio", testing.allocator));
+    try testing.expectError(error.AudioDecodeFailed, decodeAudio("ogg", "definitely not an ogg stream", testing.allocator));
+}
+
+test "uploadSound registers decoded OGG PCM that plays through the mixer" {
+    deinit();
+    defer deinit();
+    const dec = try decodeAudio("ogg", tone_mono_8k_ogg, testing.allocator);
+    const sound = try uploadSound(dec);
+    // uploadSound copies: the caller's buffer can go right away.
+    testing.allocator.free(dec.samples);
+
+    try testing.expect(sound.slot_index != 0);
+    try testing.expect(!isSoundPlaying(sound.slot_index));
+    playSound(sound.slot_index);
+    try testing.expect(isSoundPlaying(sound.slot_index));
+
+    var buf: [2 * 1024]f32 = undefined;
+    mixOutput(&buf, 1024);
+    try testing.expect(peakOf(&buf) > 0.05); // the sine, not silence
+
+    unloadSound(sound);
+    try testing.expect(!isSoundPlaying(sound.slot_index));
+    mixOutput(&buf, 1024);
+    try testing.expectEqual(@as(f32, 0), peakOf(&buf));
+}
+
+test "unloadSound ignores a stale Sound whose slot was reused" {
+    deinit();
+    defer deinit();
+    var pcm = [_]i16{ 1000, -1000, 1000, -1000 };
+    const decoded: DecodedAudio = .{ .samples = &pcm, .sample_rate = DEVICE_SAMPLE_RATE, .channels = 1 };
+
+    const first = try uploadSound(decoded);
+    unloadSound(first);
+    const second = try uploadSound(decoded);
+    try testing.expectEqual(first.slot_index, second.slot_index); // slot recycled
+    try testing.expect(first.generation != second.generation);
+
+    playSound(second.slot_index);
+    unloadSound(first); // stale: must not tear down `second`
+    try testing.expect(isSoundPlaying(second.slot_index));
+    unloadSound(second);
+    try testing.expect(!isSoundPlaying(second.slot_index));
+
+    // The legacy u32 form still works and also invalidates handles.
+    const third = try uploadSound(decoded);
+    unloadSound(third.slot_index);
+    try testing.expect(!isSoundPlaying(third.slot_index));
+}
+
+test "uploadSound resamples PCM that is not at the device rate" {
+    deinit();
+    defer deinit();
+    // 24 kHz stereo square wave; resampled to 48 kHz it still plays.
+    var pcm: [2 * 240]i16 = undefined;
+    for (0..240) |f| {
+        const v: i16 = if ((f / 10) % 2 == 0) 8000 else -8000;
+        pcm[2 * f] = v;
+        pcm[2 * f + 1] = v;
+    }
+    const sound = try uploadSound(.{ .samples = &pcm, .sample_rate = 24000, .channels = 2 });
+    playSound(sound.slot_index);
+    var buf: [2 * 64]f32 = undefined;
+    mixOutput(&buf, 64);
+    try testing.expect(peakOf(&buf) > 0.1);
+}
+
+test "uploadSound rejects malformed PCM" {
+    var pcm = [_]i16{ 1, 2, 3 };
+    try testing.expectError(error.AudioInvalidChannels, uploadSound(.{ .samples = &pcm, .sample_rate = 48000, .channels = 0 }));
+    try testing.expectError(error.AudioInvalidChannels, uploadSound(.{ .samples = &pcm, .sample_rate = 48000, .channels = 3 }));
+    try testing.expectError(error.AudioInvalidSampleRate, uploadSound(.{ .samples = &pcm, .sample_rate = 0, .channels = 1 }));
+    try testing.expectError(error.AudioEmptyPcm, uploadSound(.{ .samples = pcm[0..0], .sample_rate = 48000, .channels = 1 }));
+    try testing.expectError(error.AudioMalformedFrameCount, uploadSound(.{ .samples = &pcm, .sample_rate = 48000, .channels = 2 }));
+}
+
+test "fileTypeForPath picks the decoder from the extension" {
+    try testing.expectEqualStrings("ogg", fileTypeForPath("assets/music.ogg"));
+    try testing.expectEqualStrings("ogg", fileTypeForPath("MUSIC.OGG"));
+    try testing.expectEqualStrings("mp3", fileTypeForPath("sfx/jump.mp3"));
+    try testing.expectEqualStrings("wav", fileTypeForPath("sfx/hit.wav"));
+    try testing.expectEqualStrings("wav", fileTypeForPath("no_extension"));
 }
