@@ -37,7 +37,11 @@ pub const ConfigFlags = struct {
 var screen_w: i32 = 800;
 var screen_h: i32 = 600;
 var glfw_window: ?*glfw.Window = null;
-var target_fps_val: i32 = 60;
+/// Frame cap from `setTargetFPS` (the template passes the project's `fps`).
+/// <= 0 means uncapped (vsync alone paces the loop). Read in `endFrame`.
+var target_fps_val: i32 = 0;
+/// `glfw.getTime()` when the previous frame's cap wait ended.
+var frame_cap_start: f64 = 0;
 var window_hidden: bool = false;
 /// Latched by `requestQuit()` and OR'd into `shouldQuit`
 /// (GLFW also has its own close flag; this covers a programmatic engine quit).
@@ -85,18 +89,7 @@ fn ensureSurface() void {
     if (fb[0] != screen_w or fb[1] != screen_h) {
         screen_w = fb[0];
         screen_h = fb[1];
-        if (gpu_ready) {
-            if (surface) |s| {
-                if (device) |dev| {
-                    s.configure(&wgpu.SurfaceConfiguration{
-                        .device = dev,
-                        .format = .bgra8_unorm,
-                        .width = @intCast(screen_w),
-                        .height = @intCast(screen_h),
-                    });
-                }
-            }
-        }
+        if (gpu_ready) configureSurface();
     }
     // Re-assert gfx's physical size every frame (cheap), so it can't drift.
     gfx.setScreenSize(screen_w, screen_h);
@@ -125,6 +118,68 @@ var shape_pipeline: ?*wgpu.RenderPipeline = null;
 var vertex_buffer: ?*wgpu.Buffer = null;
 var index_buffer: ?*wgpu.Buffer = null;
 var clear_color = wgpu.Color{ .r = 0.96, .g = 0.96, .b = 0.96, .a = 1.0 };
+
+/// MSAA sample count for both pipelines. WebGPU guarantees 4x for every
+/// renderable format, so this needs no adapter probe. The frame renders into
+/// `msaa_texture` and resolves into the swapchain texture.
+const msaa_samples: u32 = 4;
+var msaa_texture: ?*wgpu.Texture = null;
+var msaa_view: ?*wgpu.TextureView = null;
+
+/// Present modes the surface supports beyond `fifo` (always available),
+/// probed once in `initGpu` while the adapter is alive.
+var immediate_supported = false;
+var mailbox_supported = false;
+/// `setVsync`: true presents with `fifo` (no tearing, paced to the display);
+/// false picks `immediate`, else `mailbox`, else stays on `fifo`.
+var vsync_enabled = true;
+
+fn presentMode() wgpu.PresentMode {
+    if (vsync_enabled) return .fifo;
+    if (immediate_supported) return .immediate;
+    if (mailbox_supported) return .mailbox;
+    return .fifo;
+}
+
+fn releaseMsaaTarget() void {
+    if (msaa_view) |v| v.release();
+    if (msaa_texture) |t| t.release();
+    msaa_view = null;
+    msaa_texture = null;
+}
+
+/// (Re)configure the swapchain at `screen_w`x`screen_h` with the current
+/// present mode, and recreate the multisampled colour target to match. A
+/// failed MSAA target leaves `msaa_view` null; `submitFrame` then skips the
+/// frame (the pipelines are 4x, so they cannot draw straight to the surface).
+fn configureSurface() void {
+    const s = surface orelse return;
+    const dev = device orelse return;
+    if (screen_w <= 0 or screen_h <= 0) return;
+    s.configure(&wgpu.SurfaceConfiguration{
+        .device = dev,
+        .format = .bgra8_unorm,
+        .width = @intCast(screen_w),
+        .height = @intCast(screen_h),
+        .present_mode = presentMode(),
+    });
+    releaseMsaaTarget();
+    const tex = dev.createTexture(&wgpu.TextureDescriptor{
+        .usage = wgpu.TextureUsages.render_attachment,
+        .size = .{ .width = @intCast(screen_w), .height = @intCast(screen_h), .depth_or_array_layers = 1 },
+        .format = .bgra8_unorm,
+        .sample_count = msaa_samples,
+    }) orelse {
+        log.warn("wgpu MSAA target creation failed; frames skipped until the next resize", .{});
+        return;
+    };
+    msaa_view = tex.createView(null) orelse {
+        tex.release();
+        log.warn("wgpu MSAA target view creation failed; frames skipped until the next resize", .{});
+        return;
+    };
+    msaa_texture = tex;
+}
 
 // Sprite (textured-quad) GPU state. The texture bind group layout (binding
 // 1 = texture_2d, binding 2 = sampler) is shared by every per-texture bind
@@ -365,12 +420,18 @@ fn initGpu() void {
     defer adapter.release();
     queue = device.?.getQueue() orelse return;
 
-    surface.?.configure(&wgpu.SurfaceConfiguration{
-        .device = device.?,
-        .format = .bgra8_unorm,
-        .width = @intCast(screen_w),
-        .height = @intCast(screen_h),
-    });
+    // Which non-vsync present modes this surface offers, for `setVsync(false)`.
+    var caps: wgpu.SurfaceCapabilities = undefined;
+    if (surface.?.getCapabilities(adapter, &caps) == .success) {
+        defer caps.freeMembers();
+        for (caps.present_modes[0..caps.present_mode_count]) |m| switch (m) {
+            .immediate => immediate_supported = true,
+            .mailbox => mailbox_supported = true,
+            else => {},
+        };
+    }
+
+    configureSurface();
 
     const shader = device.?.createShaderModule(&wgpu.shaderModuleWGSLDescriptor(.{
         .code = shape_wgsl,
@@ -410,7 +471,7 @@ fn initGpu() void {
             .targets = &[_]wgpu.ColorTargetState{color_target},
         },
         .primitive = .{},
-        .multisample = .{},
+        .multisample = .{ .count = msaa_samples },
     }) orelse {
         log.warn("wgpu pipeline creation failed; rendering disabled", .{});
         return;
@@ -519,7 +580,7 @@ fn initSpritePipeline() void {
             .targets = &[_]wgpu.ColorTargetState{color_target},
         },
         .primitive = .{},
-        .multisample = .{},
+        .multisample = .{ .count = msaa_samples },
     }) orelse {
         log.warn("wgpu sprite pipeline creation failed; sprite rendering disabled", .{});
         return;
@@ -695,6 +756,7 @@ pub fn initWindow(width_px: i32, height_px: i32, title: [:0]const u8) void {
     // `frameDuration` would be a huge time-since-old-baseline). Mirrors raylib.
     quit_requested = false;
     last_frame_time = 0;
+    frame_cap_start = 0;
     gpu_ready = false; // set true by initGpu() below on success; a failed re-init stays not-ready
     screen_w = width_px;
     screen_h = height_px;
@@ -764,6 +826,8 @@ pub fn closeWindow() void {
         l.release();
         sprite_bind_group_layout = null;
     }
+
+    releaseMsaaTarget();
 
     // The wgpu surface borrows the native window and display from GLFW.
     if (surface) |s| {
@@ -864,8 +928,39 @@ pub fn setFullscreen(on: bool) void {
     }
 }
 
+/// Cap the loop at `fps` frames per second (<= 0: uncapped). `endFrame`
+/// sleeps out the rest of each frame's budget, so on a display faster than
+/// `fps` the game still runs at `fps`; vsync keeps pacing below it.
 pub fn setTargetFPS(fps: i32) void {
     target_fps_val = fps;
+}
+
+/// Turn vsync on (`fifo`, the default) or off (`immediate`/`mailbox` when the
+/// surface offers one; otherwise it stays on `fifo`). Same decl as
+/// labelle-bgfx, which the desktop template probes for `--uncapped`.
+pub fn setVsync(on: bool) void {
+    if (vsync_enabled == on) return;
+    vsync_enabled = on;
+    if (gpu_ready) configureSurface();
+}
+
+/// Sleep out what is left of this frame's `setTargetFPS` budget.
+fn waitForFrameCap() void {
+    if (target_fps_val <= 0) return;
+    const budget = 1.0 / @as(f64, @floatFromInt(target_fps_val));
+    const now = glfw.getTime();
+    // First frame, or a stall longer than a frame: restart the schedule
+    // instead of sleeping 0 and then running a burst to catch up.
+    if (frame_cap_start == 0 or now - frame_cap_start > budget) {
+        frame_cap_start = now;
+        return;
+    }
+    const remaining = budget - (now - frame_cap_start);
+    if (io_threaded) |*t| {
+        const ns: i96 = @intFromFloat(remaining * std.time.ns_per_s);
+        t.io().sleep(std.Io.Duration.fromNanoseconds(ns), .awake) catch {};
+    }
+    frame_cap_start += budget;
 }
 
 pub fn beginFrame() void {
@@ -881,6 +976,9 @@ pub fn beginFrame() void {
 /// composite in strict painter's (submission) order, submit, present.
 pub fn endFrame() void {
     if (!gpu_ready) return;
+    // Declared first so it runs last: after the present below, and also when
+    // no swapchain texture was available (minimized), so that loop does not spin.
+    defer waitForFrameCap();
 
     const frame = gfx.consumeFrame();
 
@@ -912,10 +1010,14 @@ fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
     const encoder = device.?.createCommandEncoder(&.{}) orelse return;
     defer encoder.release();
 
+    // Draw into the 4x target and resolve into the swapchain texture. The
+    // multisampled samples are not needed after the resolve, so discard them.
+    const msaa = msaa_view orelse return;
     const color_attachment = wgpu.ColorAttachment{
-        .view = view,
+        .view = msaa,
+        .resolve_target = view,
         .load_op = .clear,
-        .store_op = .store,
+        .store_op = .discard,
         .clear_value = clear_color,
     };
     const pass = encoder.beginRenderPass(&wgpu.RenderPassDescriptor{
