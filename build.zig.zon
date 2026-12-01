@@ -41,6 +41,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "backend.hook.zig",
         "backend.manifest.zon",
         "backend.manifest.v2.zon",
         "build_fragments",

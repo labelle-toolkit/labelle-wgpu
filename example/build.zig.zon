@@ -7,6 +7,13 @@
         .labelle_wgpu = .{
             .path = "..",
         },
+        // emcc for the browser build when no valid EMSDK is set (same pin as
+        // labelle-bgfx/raylib/sokol). Lazy: desktop builds never fetch it.
+        .emsdk = .{
+            .url = "git+https://github.com/emscripten-core/emsdk?ref=4.0.9#3bcf1dcd01f040f370e10fe673a092d9ed79ebb5",
+            .hash = "N-V-__8AAJl1DwBezhYo_VE6f53mPVm00R-Fk28NPW7P14EQ",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

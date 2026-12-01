@@ -17,10 +17,47 @@
 ///   Escape             — Quit
 ///   Mouse wheel        — Zoom in/out
 const std = @import("std");
+const builtin = @import("builtin");
 const gfx = @import("gfx");
 const window = @import("window");
 const input = @import("input");
 const audio = @import("audio");
+
+/// Browser build (`zig build -Dtarget=wasm32-emscripten`): the browser owns
+/// the event loop, so `main` hands `frame` to `emscripten_set_main_loop`
+/// instead of looping. Same shape as the backend's templates/wasm.txt.
+const is_web = builtin.target.os.tag == .emscripten;
+
+extern "c" fn emscripten_set_main_loop(func: *const fn () callconv(.c) void, fps: c_int, simulate_infinite_loop: c_int) void;
+extern "c" fn emscripten_console_log(str: [*:0]const u8) void;
+
+/// Zig's default panic and log handlers reach std code that does not compile
+/// for wasm32-emscripten; route logs to the browser console and trap on
+/// panic instead (same shims as templates/wasm.txt). Defaults on desktop.
+pub const std_options: std.Options = if (is_web) .{
+    .signal_stack_size = null,
+    .logFn = struct {
+        fn logFn(
+            comptime level: std.log.Level,
+            comptime scope: @TypeOf(.enum_literal),
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            _ = scope;
+            var buf: [512]u8 = undefined;
+            const line = std.mem.printSentinel(&buf, "[" ++ level.asText() ++ "] " ++ format, args, 0) catch return;
+            emscripten_console_log(line.ptr);
+        }
+    }.logFn,
+} else .{};
+
+pub const panic = if (is_web) std.debug.FullPanic(struct {
+    fn handler(msg: []const u8, ret_addr: ?usize) noreturn {
+        _ = msg;
+        _ = ret_addr;
+        @trap();
+    }
+}.handler) else std.debug.FullPanic(std.debug.defaultPanic);
 
 // ── GLFW key codes ────────────────────────────────────────────────────
 
@@ -565,6 +602,28 @@ fn renderHud() void {
     }
 }
 
+// ── Frame ─────────────────────────────────────────────────────────────
+
+fn frame() callconv(.c) void {
+    // --- Update ---
+    update();
+
+    // --- Render ---
+    window.beginFrame();
+    window.clearBackground(30, 30, 46, 255);
+
+    // World-space rendering (affected by camera)
+    gfx.beginMode2D(camera);
+    renderWorld();
+    renderGizmos();
+    gfx.endMode2D();
+
+    // Screen-space HUD (no camera transform)
+    renderHud();
+
+    window.endFrame();
+}
+
 // ── Main ──────────────────────────────────────────────────────────────
 
 pub fn main() void {
@@ -588,27 +647,15 @@ pub fn main() void {
     }
 
     // --- Main loop ---
+    if (is_web) {
+        // fps 0 = requestAnimationFrame; never returns (simulate_infinite_loop).
+        emscripten_set_main_loop(&frame, 0, 1);
+        return;
+    }
     while (!window.shouldQuit()) {
-        // Check for quit
+        // Check for quit (there is nothing to quit to in a browser tab)
         if (input.isKeyDown(KEY_ESCAPE)) break;
-
-        // --- Update ---
-        update();
-
-        // --- Render ---
-        window.beginFrame();
-        window.clearBackground(30, 30, 46, 255);
-
-        // World-space rendering (affected by camera)
-        gfx.beginMode2D(camera);
-        renderWorld();
-        renderGizmos();
-        gfx.endMode2D();
-
-        // Screen-space HUD (no camera transform)
-        renderHud();
-
-        window.endFrame();
+        frame();
     }
 
     // --- Cleanup ---

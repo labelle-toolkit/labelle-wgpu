@@ -1,0 +1,199 @@
+/// The project's DESIGN CANVAS, in design pixels — `.width`/`.height` from
+/// `project.labelle`. `pub` so GAME CODE can read it (labelle-bgfx#42).
+///
+/// Content authored against a fixed canvas needs to know that canvas at
+/// runtime, and until now nothing exposed it: the engine and gfx have no
+/// accessor, and these consts were private to the generated root. A game
+/// that hardcoded "1024" instead then broke the moment the canvas changed —
+/// which is exactly how #42 was reported (a `screen_fill` backdrop sized
+/// for 1024 leaving the rest of a wider canvas uncovered).
+///
+/// This is the DESIGN size, NOT the physical framebuffer. A `screen_fill`
+/// layer stretches the canvas onto the whole surface, so content that
+/// covers the canvas covers the surface at any window size; the physical
+/// size is `window.width()`/`window.height()`.
+pub const screen_w: u32 = {{width}};
+pub const screen_h: u32 = {{height}};
+const screen_title = "{{title}}";
+const target_fps: u32 = {{fps}};
+
+const BackendGfxType = @import("backend_gfx");
+
+// --- WASM/Emscripten main loop (wgpu, browser WebGPU) ---
+// Same contract and holes as labelle-bgfx's templates/wasm.txt, so the
+// assembler fills both alike. The browser owns the event loop, so the frame
+// is driven by `emscripten_set_main_loop` (a per-frame callback) instead of
+// the desktop `while (!window.shouldQuit())` loop. The callback body mirrors
+// the desktop template's loop body (tick -> beginFrame -> render -> endFrame),
+// minus the desktop-only frame cap / vsync / headless plumbing. Fullscreen is
+// drained here: the backend maps it onto the browser's Fullscreen API.
+//
+// `window.initWindow(w, h, title)` sizes the emscripten `#canvas`, creates the
+// WebGPU surface from that selector (emdawnwebgpu) and requests the adapter +
+// device ASYNCHRONOUSLY: frames before the device arrives are drained and
+// skipped by `window.endFrame` (the first few rAF ticks), then rendering
+// starts. The emcc link (`--use-port=emdawnwebgpu`) is the backend hook's
+// wasm `post_wire`.
+//
+// Editor-preview holes (labelle-studio Play mode, assembler >= 0.74.0):
+// `editor_sim_open` / `editor_sim_close` bracket the SIM half of
+// `gameFrame` (tick block + `g.tick(dt)`; render stays unconditional) and
+// `editor_bind` sits between the setup code and the
+// `emscripten_set_main_loop` call. A NON-preview generation fills all three
+// EMPTY.
+
+// ── Zig 0.16 emscripten std shims (as in labelle-bgfx#8) ────────────────
+// Zig 0.16.0's DEFAULT panic + log handlers reach `std.Io.Threaded`'s
+// child-process wait code (via the debug stack-trace printer), which does NOT
+// compile for wasm32-emscripten (a std regression: `posix.W.STOPSIG` returns
+// `u32` but `statusToTerm` expects the SIG enum). Overriding BOTH the panic entry
+// (trap) and the log fn (route to the browser console, formatting into a stack
+// buffer — never `debug_io`) severs that reference so the browser build links.
+extern "c" fn emscripten_console_log(str: [*:0]const u8) void;
+
+pub const std_options: std.Options = .{
+    // Zig's ReleaseSafe thread startup installs a POSIX alternate signal
+    // stack by default. Emscripten has no native signals: sigaltstack fails
+    // before the worker entry point runs. Keep runtime safety, skip that setup.
+    .signal_stack_size = null,
+    .logFn = struct {
+        fn logFn(
+            comptime level: std.log.Level,
+            comptime scope: @TypeOf(.enum_literal),
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            _ = scope;
+            var buf: [512]u8 = undefined;
+            const line = std.mem.printSentinel(&buf, "[" ++ level.asText() ++ "] " ++ format, args, 0) catch return;
+            emscripten_console_log(line.ptr);
+        }
+    }.logFn,
+};
+
+pub const panic = std.debug.FullPanic(struct {
+    fn handler(msg: []const u8, ret_addr: ?usize) noreturn {
+        _ = msg;
+        _ = ret_addr;
+        @trap();
+    }
+}.handler);
+
+{{module_vars}}var g: AssembledGame = undefined;
+{{hooks_init_block}}
+var g_allocator: std.mem.Allocator = undefined;
+
+// Fixed-timestep knob (`LABELLE_FIXED_DT`, labelle-bgfx#59; wgpu has no
+// `fixedDt` yet, so the @hasDecl gate below keeps `fixed_dt = null`). File scope
+// because `gameFrame` is an emscripten callback with no enclosing loop to
+// hoist a local into — `main` resolves it ONCE before handing the frame
+// callback to emscripten, so the frame path never pays for the lookup.
+// `null` (the default, and the only possible value on a backend predating
+// the helper) means "measure the real frame period", i.e. today's behaviour.
+// Under emscripten the env comes from `Module.ENV`/`ENV` in the JS shell, so
+// this is reachable from a browser harness that wants a deterministic run.
+var fixed_dt: ?f32 = null;
+
+fn gameFrame() callconv(.c) void {
+    // Frame-rate-independent sim: derive dt from the real frame period
+    // (`window.frameDuration` measures it with a monotonic clock). Clamp to 4
+    // frames at target_fps so a stall / backgrounded tab can't explode physics.
+    // @max(target_fps, 1) guards a target_fps=0 (unlimited) config. Mirrors the
+    // desktop template. `fixed_dt` (LABELLE_FIXED_DT, #59) overrides the
+    // measurement with a pinned timestep so a run is reproducible
+    // frame-for-frame; it is null unless the knob was set, so the measured
+    // branch — and the clock read it needs — stays the default. The desktop
+    // template additionally has to reschedule its delayed `--screenshot` off
+    // the fixed timestep (#59); there is no screenshot plumbing in the browser
+    // (see the header note), so there is nothing here to make deterministic.
+    const dt: f32 = fixed_dt orelse @min(@as(f32, @floatCast(window.frameDuration())), 4.0 / @as(f32, @floatFromInt(@max(target_fps, 1))));
+
+    // Aspect-fit the design canvas (config) into the real canvas size, so
+    // content renders correctly regardless of the browser canvas dimensions.
+    BackendGfxType.setScreenSize(window.width(), window.height());
+    BackendGfxType.setDesignSize(@intCast(screen_w), @intCast(screen_h));
+    // Fullscreen: the engine owns the desired flag, the backend asks the
+    // browser (same as labelle-bgfx#99). Then read the real state back — Esc or the
+    // browser's own UI leaves fullscreen without the game asking, and the
+    // settings checkbox must follow. Same double gate as the desktop
+    // template, so older backends and engines still build.
+    if (comptime @hasDecl(window, "setFullscreen") and @hasDecl(@TypeOf(g), "takeFullscreenRequest")) {
+        if (g.takeFullscreenRequest()) |on| window.setFullscreen(on);
+        if (comptime @hasDecl(window, "isFullscreen") and @hasDecl(@TypeOf(g), "syncFullscreen")) {
+            g.syncFullscreen(window.isFullscreen());
+        }
+        // iPhone Safari (and an iframe without `allowfullscreen`) can't go
+        // fullscreen at all: report it so the settings UI greys the option out.
+        if (comptime @hasDecl(window, "fullscreenAvailable") and @hasDecl(@TypeOf(g), "setFullscreenAvailable")) {
+            g.setFullscreenAvailable(window.fullscreenAvailable());
+        }
+    }
+{{preview_heartbeat}}{{editor_sim_open}}{{tick_code}}    g.tick(dt);
+{{editor_sim_close}}
+    window.beginFrame();
+    window.clearBackground(245, 245, 245, 255);
+    g.render();
+    g.renderGizmos();
+{{gui_draw_code}}    window.drawText(screen_title, 10, 10, 20, 80, 80, 80, 255);
+    window.endFrame();
+}
+
+// Hand-rolled extern shim instead of `@cImport(emscripten.h)` — Zig 0.16's
+// translate-c rejects recent emsdk headers (multi-arg
+// `__attribute__((deprecated("msg1","msg2")))`, translate-c issue #306). We only
+// need the main-loop entry; emcc resolves the symbol at link time. Mirrors the
+// raylib wasm template.
+extern "c" fn emscripten_set_main_loop(
+    func: *const fn () callconv(.c) void,
+    fps: c_int,
+    simulate_infinite_loop: c_int,
+) void;
+
+pub fn main() !void {
+    // Use c_allocator for Emscripten — it delegates to emscripten's malloc/free
+    // which respects ALLOW_MEMORY_GROWTH. page_allocator uses wasm memory.grow
+    // directly and conflicts with emscripten's memory management. Mirrors the
+    // raylib wasm template.
+    const allocator = std.heap.c_allocator;
+    g_allocator = allocator;
+
+{{hidden_setup}}    window.initWindow(screen_w, screen_h, screen_title);
+    // Note: no `defer window.closeWindow()` — Emscripten keeps running after
+    // main returns (the main-loop callback drives the app).
+
+    // Resolve the fixed-timestep knob once (see the `fixed_dt` declaration).
+    // @hasDecl-gated like every other backend helper touchpoint: wgpu has no
+    // `fixedDt` today, so this keeps `fixed_dt = null` (measured dt).
+    if (comptime @hasDecl(window, "fixedDt")) fixed_dt = window.fixedDt();
+
+    g = AssembledGame.init(allocator);
+
+    g.setHooks(&hooks);
+
+    g.setScreenHeight(@as(f32, @floatFromInt(screen_h)));
+
+    // Script Runtime Contract bind (labelle-engine#749 / labelle-assembler#593):
+    // hand the game to the engine's script_contract once, right after Game.init
+    // and BEFORE the assembler's setup code below runs the scripting plugin's
+    // setup (which boots the VM against the exported C surface). Double
+    // @hasDecl gate — engine exposes the contract AND the assembler generated
+    // the `scripting_enabled` flag — mirroring the desktop template (and the
+    // fullscreen/vsync drain convention), so older engines and script-less
+    // projects build unchanged. The per-frame twin,
+    // `script_contract.drainEvents`, rides the assembler's tick_code
+    // splice in gameFrame — between the plugin ticks and g.dispatchEvents().
+    if (comptime @hasDecl(engine, "script_contract") and @hasDecl(@This(), "scripting_enabled")) {
+        engine.script_contract.bind(&g);
+        // Paired teardown BEFORE g.deinit(): the contract owns
+        // subscription/inbox/emit-arena state through g.allocator and
+        // must release it (and drop the game pointer) while the game
+        // is still alive — otherwise the debug allocator reports the
+        // contract's state as leaked and the exports stay bound to a
+        // dying game.
+    }
+    defer if (comptime @hasDecl(engine, "script_contract") and @hasDecl(@This(), "scripting_enabled")) {
+        engine.script_contract.unbind();
+    };
+
+{{preview_setup}}{{setup_code}}{{editor_bind}}    emscripten_set_main_loop(&gameFrame, 0, 1); // fps=0 → requestAnimationFrame (rAF); target_fps still drives the dt clamp
+}

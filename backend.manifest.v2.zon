@@ -10,11 +10,11 @@
     // pinned to older assemblers keep using the v1 manifest. Both are kept in
     // the tarball during the migration window.
     //
-    // wgpu is a DESKTOP-ONLY backend (the CLI rejects wgpu+wasm; no mobile
-    // target). It exercises the v2 codegen's FULLY-DECLARATIVE desktop path
-    // PLUS per-OS framework emission:
-    //   - NO `build_hook` — hookless, so the generated build.zig imports no
-    //     `backend_build_hook.zig` and calls no `resolve_target`/`post_wire`.
+    // wgpu targets DESKTOP and the BROWSER (wasm32-emscripten, WebGPU through
+    // Emscripten's emdawnwebgpu port); no mobile target. Desktop is the v2
+    // codegen's FULLY-DECLARATIVE path PLUS per-OS framework emission:
+    //   - the `build_hook` below has NO desktop residual (`post_wire` is empty
+    //     on desktop and there is no `resolve_target` platform);
     //   - ONE artifact (`glfw`) → `exe.root_module.linkLibrary(glfw)`.
     //   - `.frameworks.desktop.macos = { Foundation, QuartzCore, Metal }` →
     //     the per-OS `switch (target.result.os.tag)` framework block. wgpu-native's
@@ -29,10 +29,11 @@
     .id = "labelle.wgpu",
 
     // Same set as the v1 manifest (see its comments): GPU-native ASTC
-    // decode/upload (#341) and GLFW gamepad polling. A non-empty set opts into
+    // decode/upload (#341), GLFW gamepad polling (desktop) and the browser
+    // build (`.wasm`, `.platforms.wasm` below). A non-empty set opts into
     // resolve-time capability enforcement; v2 must not drop capability
     // negotiation.
-    .capabilities = .{ .compressed_textures, .gamepad_polling },
+    .capabilities = .{ .compressed_textures, .gamepad_polling, .wasm },
 
     // root_alias defaults to `backend_<name>`, so the generated root imports
     // these as `backend_gfx`/`backend_input`/… exactly as the enum path does.
@@ -63,9 +64,29 @@
             .artifacts = .{.{ .name = "glfw" }},
             .package = .binary,
         },
-        // No android/ios/wasm — wgpu is desktop-only.
+        // Browser WebGPU (wasm32-emscripten) — mirrors labelle-bgfx's wasm
+        // PlatformEntry: `.callback` loop driven by `emscripten_set_main_loop`
+        // (templates/wasm.txt, same holes as bgfx's), static triple, the emcc
+        // link in the hook's `post_wire`, `.web` package. Differences from
+        // bgfx: NO artifacts (wgpu's web code is all Zig and lands in the game's
+        // static lib; there is no glfw on the web), and the hook links with
+        // `--use-port=emdawnwebgpu -sDEFAULT_TO_CXX=1` instead of bgfx's WebGL2
+        // flags. No per-platform dep_options (wgpu takes none).
+        .wasm = .{
+            .entry = "templates/wasm.txt",
+            .loop_style = .callback,
+            .target = .{ .triple = "wasm32-emscripten" },
+            .artifacts = .{},
+            .dep_options = .{},
+            // emcc comes from a valid EMSDK, else from this lazy root
+            // dependency (the assembler's pinned emsdk), exactly as for bgfx.
+            .root_build_deps = .{.{ .name = "emsdk", .resolution = .builtin, .lazy = true }},
+            .package = .{ .web = .{ .shell = null } },
+        },
+        // No android/ios.
     },
 
-    // No build_hook — a fully declarative, HOOKLESS backend: the generated
-    // build.zig has no hook import and no resolve_target/post_wire call.
+    // Std-only hook imported into the generated root (see its header): the
+    // wasm `post_wire` adds the emcc link; desktop has no residual.
+    .build_hook = "backend.hook.zig",
 }

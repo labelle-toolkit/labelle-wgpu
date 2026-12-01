@@ -58,6 +58,13 @@ const labelle_audio = @import("labelle-audio");
 /// below forward to it.
 const Audio = labelle_audio.Mixer(labelle_audio.NullSink);
 
+/// File bytes (and, on the web, the mixer's PCM) come from here. On
+/// wasm32-emscripten, Emscripten's malloc owns the wasm heap; `page_allocator`
+/// would grow memory behind its back and the two would hand out the same
+/// pages (labelle-bgfx keeps the same rule), so the web build uses libc.
+const is_web = @import("builtin").target.os.tag == .emscripten;
+const heap = if (is_web) std.heap.c_allocator else std.heap.page_allocator;
+
 // ── Path-based file-read shim ────────────────────────────────────────
 //
 // The shared mixer is byte-buffer based (`loadSoundFromMemory`), but wgpu's
@@ -77,9 +84,9 @@ extern "c" fn ftell(stream: *std.c.FILE) c_long;
 /// Read an entire file into a freshly page-allocated buffer via libc. Returns
 /// null on any IO error or short read (a short `fread` can occur on EOF
 /// mid-read without setting an error flag, so we compare against the full
-/// requested size). Caller owns the returned slice and frees it via
-/// `std.heap.page_allocator`.
+/// requested size). Caller owns the returned slice and frees it via `heap`.
 fn readFileBytes(path: [:0]const u8) ?[]u8 {
+    if (comptime is_web) Audio.init(heap);
     const file = std.c.fopen(path.ptr, "rb") orelse return null;
     defer _ = std.c.fclose(file);
 
@@ -89,7 +96,7 @@ fn readFileBytes(path: [:0]const u8) ?[]u8 {
     if (fseek(file, 0, SEEK_SET) != 0) return null;
     const file_size: usize = @intCast(file_size_signed);
 
-    const allocator = std.heap.page_allocator;
+    const allocator = heap;
     const data = allocator.alloc(u8, file_size) catch return null;
 
     const bytes_read = std.c.fread(data.ptr, 1, file_size, file);
@@ -107,7 +114,7 @@ fn readFileBytes(path: [:0]const u8) ?[]u8 {
 /// decode + the PCM). Returns the sound id, or 0 on failure.
 pub fn loadSound(path: [:0]const u8) u32 {
     const bytes = readFileBytes(path) orelse return 0;
-    defer std.heap.page_allocator.free(bytes);
+    defer heap.free(bytes);
     return Audio.loadSoundFromMemory(bytes);
 }
 
@@ -137,7 +144,7 @@ pub fn setSoundVolume(id: u32, volume: f32) void {
 /// libc file-read shim as `loadSound`. Returns the music id, or 0 on failure.
 pub fn loadMusic(path: [:0]const u8) u32 {
     const bytes = readFileBytes(path) orelse return 0;
-    defer std.heap.page_allocator.free(bytes);
+    defer heap.free(bytes);
     return Audio.loadMusicFromMemory(bytes);
 }
 

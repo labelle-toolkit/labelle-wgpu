@@ -1,8 +1,17 @@
 const std = @import("std");
 
+/// The manifest-v2 build hook (the emcc link of a wasm game). Re-exported so
+/// `example/build.zig` links the web demo through the same code a generated
+/// game runs.
+pub const hook = @import("backend.hook.zig");
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+
+    // Browser WebGPU (wasm32-emscripten): a separate module graph, see
+    // `buildWeb`. Desktop below is unchanged.
+    if (target.result.os.tag == .emscripten) return buildWeb(b, target, optimize);
 
     // `wgpu_native_zig` is `lazy = true` in build.zig.zon, so it is resolved
     // with `b.dependencyLazy` and the wgpu-dependent imports are only wired
@@ -128,6 +137,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(audio_tests).step);
     test_step.dependOn(&b.addRunArtifact(gfx_tests).step);
     test_step.dependOn(&b.addRunArtifact(astc_run).step);
+    addHostWebTests(b, test_step, optimize);
 
     // ── Input tests (gamepad mapping + edge detection) ──────────────
     // The tests build GLFW state structs by hand and never call into GLFW, but
@@ -194,4 +204,123 @@ pub fn build(b: *std.Build) void {
             }
         } else |_| {}
     }
+}
+
+/// Host-run tests for the web pieces that are pure logic: the build hook's
+/// emcc/emsdk decisions and the browser input key/wheel mapping. Shared by
+/// the desktop and the web graph's `test` step.
+fn addHostWebTests(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
+    for ([_][]const u8{ "backend.hook.zig", "src/web/input.zig" }) |root| {
+        const t = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }) });
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
+}
+
+/// Browser WebGPU build (wasm32-emscripten).
+///
+/// The browser provides WebGPU; Emscripten's `emdawnwebgpu` port implements
+/// webgpu.h on top of it. `wgpu_native_zig` (prebuilt wgpu-native, v25 header
+/// revision) has no wasm library and its enums/structs do not match the
+/// header emdawnwebgpu ships, so on the web the `wgpu` import is
+/// `src/web/wgpu.zig`, a binding with the same Zig API laid out against
+/// emdawnwebgpu's header. Neither `wgpu_native_zig` nor `zglfw` is resolved.
+/// The `input` module is rooted at `src/web/input.zig` (HTML5 callbacks).
+///
+/// Everything here is Zig, so no emscripten sysroot is needed to compile:
+/// the only emsdk use is the final `emcc` link, done by the consumer through
+/// `hook.emLinkStep` (a generated game's `post_wire`, or `example/`), which
+/// adds `--use-port=emdawnwebgpu`.
+fn buildWeb(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const wgpu_web_mod = b.createModule(.{
+        .root_source_file = b.path("src/web/wgpu.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
+    const labelle_audio_dep = b.dependency("labelle_audio", .{ .target = target, .optimize = optimize });
+
+    // Same CPU-side gfx as desktop (link_libc for the libc file loader).
+    const gfx_mod = b.addModule("gfx", .{
+        .root_source_file = b.path("src/gfx.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
+    const input_mod = b.addModule("input", .{
+        .root_source_file = b.path("src/web/input.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
+    // The audio adapter is the same software mixer (NullSink): it builds and
+    // its API works, but nothing reaches the speakers on the web yet.
+    const audio_mod = b.addModule("audio", .{
+        .root_source_file = b.path("src/audio.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    audio_mod.addImport("labelle-audio", labelle_audio_dep.module("labelle-audio"));
+
+    const window_mod = b.addModule("window", .{
+        .root_source_file = b.path("src/window.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    window_mod.addImport("wgpu", wgpu_web_mod);
+    window_mod.addImport("input", input_mod);
+    window_mod.addImport("gfx", gfx_mod);
+
+    addWebAbiCheck(b, target, optimize, wgpu_web_mod);
+
+    // `zig build test -Dtarget=wasm32-emscripten` runs the host-side tests;
+    // the wasm modules themselves are compile-proven by linking the example
+    // (`example/`, `zig build -Dtarget=wasm32-emscripten`).
+    const test_step = b.step("test", "Run the host tests (the wasm modules are proven by the example build)");
+    addHostWebTests(b, test_step, optimize);
+}
+
+/// `zig build web-abi-check -Dtarget=wasm32-emscripten`: compile-time check of
+/// `src/web/wgpu.zig` against the webgpu.h of the emdawnwebgpu port in
+/// `$EMSDK`'s emscripten cache (struct layouts and the enum/flag values the
+/// backend uses; see src/web/abi_check.zig). Opt-in: it needs an activated
+/// EMSDK that has fetched the port (any emcc link of the example does).
+fn addWebAbiCheck(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, wgpu_web_mod: *std.Build.Module) void {
+    const step = b.step("web-abi-check", "Check src/web/wgpu.zig against emdawnwebgpu's webgpu.h (needs EMSDK with the port fetched)");
+    // Reads the environment at configure time.
+    b.graph.poisonCache();
+    const emsdk = b.graph.environ_map.get("EMSDK") orelse "";
+    if (emsdk.len == 0) {
+        step.dependOn(&b.addFail("web-abi-check: set EMSDK to an activated emsdk").step);
+        return;
+    }
+    const cache = b.pathJoin(&.{ emsdk, "upstream", "emscripten", "cache" });
+    const translate = b.addTranslateC(.{
+        .root_source_file = b.graph.cwdRelativePath(b.pathJoin(&.{ cache, "ports", "emdawnwebgpu", "emdawnwebgpu_pkg", "webgpu", "include", "webgpu", "webgpu.h" })),
+        .target = target,
+        .optimize = optimize,
+    });
+    translate.addSystemIncludePath(b.graph.cwdRelativePath(b.pathJoin(&.{ cache, "sysroot", "include" })));
+    const check = b.addLibrary(.{
+        .name = "web_abi_check",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/web/abi_check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "c", .module = translate.createModule() },
+                .{ .name = "wgpu", .module = wgpu_web_mod },
+            },
+        }),
+    });
+    step.dependOn(&check.step);
 }
