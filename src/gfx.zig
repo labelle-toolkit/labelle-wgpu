@@ -25,6 +25,10 @@
 ///   - `gfx/texture.zig`   — texture-slot pool + image decode (PNG/BMP/TGA)
 ///                           + load/upload/unload + getTexturePixels.
 ///   - `gfx/font.zig`      — embedded 8x8 bitmap font + glyph atlas + drawText.
+///   - `gfx/font_ttf.zig`  — TTF/OTF font-atlas seam (`.fonts` capability):
+///                           stb_truetype bake (`decodeFont`), atlas upload as
+///                           a bilinear-sampled texture (`uploadFontAtlas`),
+///                           catalog-handle registry + `drawTextWithFont`.
 ///
 /// Submodules are private file-system neighbours. The public surface is
 /// consumed via `b.dependency("labelle_wgpu", ...).module("gfx")`, which
@@ -45,6 +49,7 @@ const batch = @import("gfx/batch.zig");
 const draw = @import("gfx/draw.zig");
 const texture = @import("gfx/texture.zig");
 const font = @import("gfx/font.zig");
+const font_ttf = @import("gfx/font_ttf.zig");
 
 // ── Backend types ──────────────────────────────────────────────────────
 
@@ -141,6 +146,35 @@ pub const getCompressedTexture = texture.getCompressedTexture;
 // ── Text rendering ─────────────────────────────────────────────────────
 
 pub const drawText = font.drawText;
+
+// Optional font-aware text draw (labelle-core#75). This exact decl name is
+// what `core.hasFontAwareText` and labelle-gfx's `drawTextEntry` probe with
+// `@hasDecl`. `null` / an unresolvable handle renders what `drawText` would.
+pub const drawTextWithFont = font_ttf.drawTextWithFont;
+pub const FontHandle = font_ttf.FontHandle;
+
+// ── Font atlas surface (`.fonts` capability; labelle-gfx#258) ──────────
+// `FontAtlas` + `decodeFont` + `uploadFontAtlas` + `unloadFontAtlas` at the
+// backend ROOT opt this backend in to the font traits: the assembler's
+// generated `FontBackendAdapter` `@hasDecl`-probes them (and reads the range
+// element type off `FontBakeParams.ranges`) to bake a declared `.font`
+// resource instead of returning `error.FontBackendNotImplemented`.
+pub const CodepointRange = font_ttf.CodepointRange;
+pub const Glyph = font_ttf.Glyph;
+pub const CodepointEntry = font_ttf.CodepointEntry;
+pub const KernPair = font_ttf.KernPair;
+pub const FontBakeParams = font_ttf.FontBakeParams;
+pub const DecodedFont = font_ttf.DecodedFont;
+pub const FontAtlas = font_ttf.FontAtlas;
+pub const decodeFont = font_ttf.decodeFont;
+pub const uploadFontAtlas = font_ttf.uploadFontAtlas;
+pub const unloadFontAtlas = font_ttf.unloadFontAtlas;
+
+// Catalog font registry (labelle-bgfx#85, labelle-assembler#703): the adapter
+// gates on BOTH being present and registers the packed engine `FontId` right
+// after `uploadFontAtlas`, so `drawTextWithFont` can resolve it.
+pub const registerCatalogFont = font_ttf.registerCatalogFont;
+pub const unregisterCatalogFont = font_ttf.unregisterCatalogFont;
 
 // ══════════════════════════════════════════════════════════════════════
 // Tests — pure-CPU; no GPU needed. They drive the public façade surface so
@@ -506,4 +540,283 @@ test "buildFontAtlasPixels: coverage alpha set where glyph bit is set, padding t
         try std.testing.expectEqual(@as(u8, 0), pixels[idx + 0]);
         try std.testing.expectEqual(@as(u8, 0), pixels[idx + 3]);
     }
+}
+
+// ── TTF font-atlas tests (`.fonts` capability) ─────────────────────────
+// Pure-CPU: stb_truetype bakes on the host, the atlas lands in a texture
+// slot (no GPU — the window submitter uploads lazily), and drawTextWithFont
+// is asserted through the sprite batch it appends to.
+//
+// Roboto Medium (Apache-2.0, `tests/fixtures/Roboto-Medium.LICENSE.txt`) is
+// wired by build.zig as the anonymous import `roboto_ttf` ONLY on the test
+// module, so the fixture stays out of the shipped `src/` tree.
+
+const roboto_ttf = @embedFile("roboto_ttf");
+
+fn freeDecodedFont(allocator: std.mem.Allocator, d: DecodedFont) void {
+    allocator.free(d.bitmap);
+    allocator.free(d.glyphs);
+    allocator.free(d.codepoint_index);
+    allocator.free(d.kerning);
+}
+
+const QuadSink = struct {
+    quads: [64]font_ttf.GlyphQuad = undefined,
+    count: usize = 0,
+
+    fn emit(ctx: *anyopaque, q: font_ttf.GlyphQuad) void {
+        const self: *QuadSink = @ptrCast(@alignCast(ctx));
+        if (self.count < self.quads.len) self.quads[self.count] = q;
+        self.count += 1;
+    }
+};
+
+fn faceFromDecoded(d: DecodedFont, texture_id: u32) font_ttf.FontFace {
+    return .{
+        .atlas = .{
+            .texture_id = texture_id,
+            .width = d.width,
+            .height = d.height,
+            .ascent = d.ascent,
+            .descent = d.descent,
+            .line_gap = d.line_gap,
+            .line_height = d.line_height,
+        },
+        .glyphs = d.glyphs,
+        .codepoint_index = d.codepoint_index,
+        .kerning = d.kerning,
+    };
+}
+
+test "font: Zig mirrors of stbtt_packedchar / stbtt_kerningentry match the C layout" {
+    try std.testing.expect(font_ttf.stbLayoutMatches());
+}
+
+test "font: the backend root exposes every decl the font seam probes" {
+    inline for (.{
+        "FontAtlas",           "DecodedFont",           "FontBakeParams",   "CodepointRange",
+        "Glyph",               "CodepointEntry",        "KernPair",         "decodeFont",
+        "uploadFontAtlas",     "unloadFontAtlas",       "drawTextWithFont", "FontHandle",
+        "registerCatalogFont", "unregisterCatalogFont",
+    }) |name| {
+        try std.testing.expect(@hasDecl(@This(), name));
+    }
+    // The assembler's adapter reads the range element type off the field.
+    const Range = @typeInfo(@FieldType(FontBakeParams, "ranges")).pointer.child;
+    try std.testing.expect(Range == CodepointRange);
+}
+
+test "font: decodeFont rejects empty data, a zero-sized atlas and garbage" {
+    const params = FontBakeParams{};
+    try std.testing.expectError(error.FontDecodeFailed, decodeFont("ttf", &.{}, &params, std.testing.allocator));
+    const zero = FontBakeParams{ .atlas_width = 0, .atlas_height = 128 };
+    try std.testing.expectError(error.FontDecodeFailed, decodeFont("ttf", "not-a-real-ttf", &zero, std.testing.allocator));
+    var garbage: [1024]u8 = undefined;
+    for (&garbage, 0..) |*b, i| b.* = @truncate(i);
+    try std.testing.expectError(error.FontDecodeFailed, decodeFont("ttf", &garbage, &params, std.testing.allocator));
+}
+
+test "font: decodeFont bakes a real TTF (atlas dims, sorted index, metrics, coverage)" {
+    const params = FontBakeParams{ .pixel_height = 32, .atlas_width = 256, .atlas_height = 256 };
+    const d = try decodeFont("ttf", roboto_ttf, &params, std.testing.allocator);
+    defer freeDecodedFont(std.testing.allocator, d);
+
+    try std.testing.expectEqual(@as(u32, 256), d.width);
+    try std.testing.expectEqual(@as(usize, 256 * 256), d.bitmap.len);
+    try std.testing.expectEqual(@as(usize, 95), d.glyphs.len);
+    for (d.codepoint_index, 0..) |entry, i| {
+        try std.testing.expectEqual(@as(u32, 0x20) + @as(u32, @intCast(i)), entry.codepoint);
+        try std.testing.expectEqual(@as(u32, @intCast(i)), entry.glyph_index);
+    }
+    try std.testing.expect(d.ascent > 0 and d.descent < 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 32), d.ascent - d.descent, 0.01);
+    try std.testing.expectApproxEqAbs(d.ascent - d.descent + d.line_gap, d.line_height, 0.001);
+
+    const space = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, ' ').?];
+    try std.testing.expectEqual(space.u0, space.u1);
+    try std.testing.expect(space.advance > 0);
+
+    const a = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, 'A').?];
+    try std.testing.expect(a.u1 > a.u0 and a.v1 - a.v0 >= 16 and a.yoff < 0);
+    const i_adv = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, 'i').?].advance;
+    const w_adv = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, 'W').?].advance;
+    try std.testing.expect(i_adv < w_adv);
+    for (d.glyphs) |g| try std.testing.expect(g.u1 <= 256 and g.v1 <= 256);
+
+    var lit: usize = 0;
+    var row: usize = a.v0;
+    while (row < a.v1) : (row += 1) {
+        var col: usize = a.u0;
+        while (col < a.u1) : (col += 1) {
+            if (d.bitmap[row * 256 + col] > 0) lit += 1;
+        }
+    }
+    try std.testing.expect(lit > 0);
+}
+
+test "font: decodeFont honors non-contiguous ranges, the empty default and FontAtlasTooSmall" {
+    const two = FontBakeParams{
+        .ranges = &.{ .{ .first = '0', .last = '9' + 1 }, .{ .first = 'A', .last = 'Z' + 1 } },
+        .atlas_width = 128,
+        .atlas_height = 128,
+    };
+    const d = try decodeFont("ttf", roboto_ttf, &two, std.testing.allocator);
+    defer freeDecodedFont(std.testing.allocator, d);
+    try std.testing.expectEqual(@as(usize, 36), d.glyphs.len);
+    try std.testing.expectEqual(@as(?u32, 10), font_ttf.glyphIndexFor(d.codepoint_index, 'A'));
+    try std.testing.expectEqual(@as(?u32, null), font_ttf.glyphIndexFor(d.codepoint_index, ':'));
+
+    const empty = FontBakeParams{ .ranges = &.{}, .atlas_width = 128, .atlas_height = 128 };
+    const e = try decodeFont("ttf", roboto_ttf, &empty, std.testing.allocator);
+    defer freeDecodedFont(std.testing.allocator, e);
+    try std.testing.expectEqual(@as(usize, 95), e.glyphs.len);
+
+    const tiny = FontBakeParams{ .pixel_height = 32, .atlas_width = 32, .atlas_height = 32 };
+    try std.testing.expectError(error.FontAtlasTooSmall, decodeFont("ttf", roboto_ttf, &tiny, std.testing.allocator));
+}
+
+test "font: layoutText walks UTF-8, skips blanks and keeps quads inside the atlas" {
+    const params = FontBakeParams{ .pixel_height = 16, .ranges = &.{.{ .first = 0x20, .last = 0x100 }} };
+    const d = try decodeFont("ttf", roboto_ttf, &params, std.testing.allocator);
+    defer freeDecodedFont(std.testing.allocator, d);
+    const face = faceFromDecoded(d, 1);
+
+    // 13 codepoints (two of them 2-byte UTF-8), one space: 12 quads.
+    var sink = QuadSink{};
+    font_ttf.layoutText(face, "¡Tengo sueño!", 0, 0, 16, &QuadSink.emit, &sink);
+    try std.testing.expectEqual(@as(usize, 12), sink.count);
+
+    var prev_x: f32 = -std.math.inf(f32);
+    for (sink.quads[0..sink.count]) |q| {
+        try std.testing.expect(q.x0 >= prev_x);
+        prev_x = q.x0;
+        try std.testing.expect(q.u0 >= 0 and q.u1 <= 1 and q.v0 >= 0 and q.v1 <= 1);
+    }
+
+    // Doubling the size doubles the advance.
+    const w16 = font_ttf.measureText(face, "Hello", 16);
+    const w32 = font_ttf.measureText(face, "Hello", 32);
+    try std.testing.expect(w16 > 0);
+    try std.testing.expectApproxEqAbs(2 * w16, w32, 0.01);
+}
+
+test "font: decodeFont rejects truncated font data before stb reads it" {
+    const params = FontBakeParams{};
+    // One zero byte (Codex repro: overflowed in stbtt_GetFontOffsetForIndex).
+    try std.testing.expectError(error.FontDecodeFailed, decodeFont("ttf", &[_]u8{0}, &params, std.testing.allocator));
+    // A valid header whose table directory / tables run past the end.
+    try std.testing.expect(font_ttf.sfntLooksSane(roboto_ttf));
+    for ([_]usize{ 4, 12, 64, roboto_ttf.len / 2, roboto_ttf.len - 1 }) |n| {
+        try std.testing.expect(!font_ttf.sfntLooksSane(roboto_ttf[0..n]));
+        try std.testing.expectError(error.FontDecodeFailed, decodeFont("ttf", roboto_ttf[0..n], &params, std.testing.allocator));
+    }
+}
+
+test "font: GPOS-only kerning (Roboto) is baked into kern pairs" {
+    const params = FontBakeParams{ .pixel_height = 32, .atlas_width = 256, .atlas_height = 256 };
+    const d = try decodeFont("ttf", roboto_ttf, &params, std.testing.allocator);
+    defer freeDecodedFont(std.testing.allocator, d);
+    try std.testing.expect(d.kerning.len > 0);
+    try std.testing.expect(font_ttf.kernAdvance(d.kerning, 'A', 'V') < 0);
+    try std.testing.expect(font_ttf.kernAdvance(d.kerning, 'T', 'o') < 0);
+    // Kerning tightens "AV" relative to the sum of the two advances.
+    const face = faceFromDecoded(d, 1);
+    const a = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, 'A').?].advance;
+    const v = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, 'V').?].advance;
+    try std.testing.expect(font_ttf.measureText(face, "AV", 32) < a + v);
+}
+
+test "font: nextCodepoint decodes UTF-8 and maps bad bytes to U+FFFD" {
+    const s = "Añ\xff€";
+    var i: usize = 0;
+    try std.testing.expectEqual(@as(u32, 'A'), font_ttf.nextCodepoint(s, &i));
+    try std.testing.expectEqual(@as(u32, 0xF1), font_ttf.nextCodepoint(s, &i));
+    try std.testing.expectEqual(@as(u32, 0xFFFD), font_ttf.nextCodepoint(s, &i));
+    try std.testing.expectEqual(@as(u32, 0x20AC), font_ttf.nextCodepoint(s, &i));
+    try std.testing.expectEqual(s.len, i);
+    // Truncated multi-byte sequence advances one byte at a time.
+    var j: usize = 0;
+    try std.testing.expectEqual(@as(u32, 0xFFFD), font_ttf.nextCodepoint("\xe2\x82", &j));
+    try std.testing.expectEqual(@as(usize, 1), j);
+}
+
+test "font: upload -> register -> drawTextWithFont -> unregister -> unload" {
+    font_ttf.metrics_allocator = std.testing.allocator;
+    defer font_ttf.metrics_allocator = std.heap.page_allocator;
+    defer font_ttf.releaseAllCatalogFonts();
+
+    _ = consumeFrame();
+    setScreenSize(800, 600);
+    setDesignSize(800, 600);
+    const builtin_atlas = ensureFontAtlas();
+
+    const params = FontBakeParams{ .pixel_height = 24, .atlas_width = 256, .atlas_height = 256 };
+    const d = try decodeFont("ttf", roboto_ttf, &params, std.testing.allocator);
+    const atlas = uploadFontAtlas(d) catch |err| {
+        freeDecodedFont(std.testing.allocator, d);
+        return err;
+    };
+    // The caller frees the decoded slices right after upload; the backend
+    // must have kept its own copy of the metrics.
+    freeDecodedFont(std.testing.allocator, d);
+
+    try std.testing.expect(atlas.texture_id != 0);
+    try std.testing.expect(atlas.texture_id != builtin_atlas);
+    const px = getTexturePixels(atlas.texture_id) orelse return error.AtlasNotRegistered;
+    try std.testing.expectEqual(@as(u32, 256), px.width);
+    try std.testing.expect(px.linear); // bilinear sampler for antialiased coverage
+    try std.testing.expectEqual(@as(usize, 256 * 256 * 4), px.pixels.len);
+    try std.testing.expectEqual(@as(u8, 255), px.pixels[0]); // white RGB
+    try std.testing.expectEqual(@as(u8, 0), px.pixels[3]); // corner texel: no coverage
+
+    const handle: FontHandle = 3 | (1 << 16);
+    registerCatalogFont(handle, atlas);
+
+    // "Hi!" through the baked face: 3 quads on the atlas texture.
+    drawTextWithFont("Hi!", 10, 10, 24, white, handle);
+    {
+        const frame = consumeFrame();
+        try std.testing.expectEqual(@as(usize, 3), frame.sprite_texture_ids.len);
+        for (frame.sprite_texture_ids) |id| try std.testing.expectEqual(atlas.texture_id, id);
+        try std.testing.expectEqual(@as(usize, 1), frame.segments.len);
+    }
+
+    // A different generation of the same slot index must NOT resolve.
+    drawTextWithFont("Hi", 10, 10, 24, white, 3 | (2 << 16));
+    {
+        const frame = consumeFrame();
+        try std.testing.expectEqual(@as(usize, 2), frame.sprite_texture_ids.len);
+        try std.testing.expectEqual(builtin_atlas, frame.sprite_texture_ids[0]);
+    }
+
+    // null = built-in face.
+    drawTextWithFont("Hi", 10, 10, 24, white, null);
+    try std.testing.expectEqual(builtin_atlas, consumeFrame().sprite_texture_ids[0]);
+
+    unregisterCatalogFont(handle);
+    drawTextWithFont("Hi", 10, 10, 24, white, handle);
+    try std.testing.expectEqual(builtin_atlas, consumeFrame().sprite_texture_ids[0]);
+
+    unloadFontAtlas(atlas);
+    try std.testing.expect(getTexturePixels(atlas.texture_id) == null);
+    // Idempotent / invalid atlas is a no-op.
+    unloadFontAtlas(atlas);
+    unloadFontAtlas(.{ .texture_id = 0, .width = 0, .height = 0, .ascent = 0, .descent = 0, .line_gap = 0, .line_height = 0 });
+}
+
+test "font: uploadFontAtlas rejects a bitmap that does not match its dimensions" {
+    var bitmap: [3]u8 = @splat(0);
+    const bad = DecodedFont{
+        .bitmap = &bitmap,
+        .width = 2,
+        .height = 2,
+        .glyphs = &.{},
+        .codepoint_index = &.{},
+        .ascent = 1,
+        .descent = 0,
+        .line_gap = 0,
+        .line_height = 1,
+        .kerning = &.{},
+    };
+    try std.testing.expectError(error.FontUploadFailed, uploadFontAtlas(bad));
 }

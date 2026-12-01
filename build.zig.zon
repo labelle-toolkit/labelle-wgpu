@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x993952ebf33b101a,
     .name = .labelle_wgpu,
-    .version = "0.5.0",
+    .version = "0.6.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // labelle-core supplies the window/input/render contracts + behavioral
@@ -27,12 +27,19 @@
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
             .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
-        // Shared audio engine (pluggable-backends RFC, Phase 2). The wgpu
-        // backend's `src/audio.zig` collapses its duplicated overflow-safe WAV
-        // decode + f32 PCM mixer onto `labelle_audio.Mixer(NullSink)` — wgpu has
-        // no real OS device, so it injects the shared `NullSink` and pumps the
-        // i16 mix manually via `mixOutput`. The generated app build must also
-        // wire this dep onto the `audio` module (mirrors the bgfx pilot).
+        // Shared windowless-SDL desktop gamepad source (same pin as
+        // labelle-bgfx). Lazy: resolved only when `gamepad_enabled` (default
+        // true) and the target is desktop, so `-Dgamepad_enabled=false`
+        // (`.gamepad = .none`) never fetches it or links SDL2.
+        .labelle_sdl_gamepad = .{
+            .url = "https://github.com/labelle-toolkit/labelle-sdl-gamepad/archive/refs/tags/v0.2.0.tar.gz",
+            .hash = "labelle_sdl_gamepad-0.2.0-zOpuDYGyAABiBcOXYIlpLD4UO4zBZN7tokRxKKzziwgG",
+            .lazy = true,
+        },
+        // Shared audio engine (pluggable-backends RFC, Phase 2). `src/audio.zig`
+        // is a thin adapter over `labelle_audio.Mixer` (driven by the miniaudio
+        // playback device in `src/audio_device.{zig,c}`) and the OGG/MP3/WAV
+        // decoders + resampler of the `labelle-audio-decode` module.
         .labelle_audio = .{
             .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.7.0.tar.gz",
             .hash = "labelle_audio-0.7.0-QQRmYELHCACiVWPzRkz1YHi_w9PKmMko3J6pHmUMXnzh",
@@ -41,9 +48,11 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "sdl2_link.zig",
         "backend.manifest.zon",
         "backend.manifest.v2.zon",
         "build_fragments",
+        "libs",
         "templates",
         "src",
     },

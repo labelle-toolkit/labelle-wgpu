@@ -8,9 +8,10 @@
     // that lets wgpu move out-of-tree (its build sections travel WITH the package).
     //
     // Loop-style (owns `while (!window.shouldQuit())`), desktop-only — wgpu has no
-    // WASM/Android target (the CLI rejects wgpu+wasm). No params: unlike bgfx, the
-    // wgpu fragments take no gamepad/gui toggles, and wgpu pulls no shared gamepad
-    // sub-package (no core-diamond override needed).
+    // WASM/Android target (the CLI rejects wgpu+wasm). The backend_dep fragment
+    // takes the gamepad toggles (`gamepad_enabled`, `gamepad_hidapi`, computed
+    // with the same predicates as bgfx) and carries the `if`-guarded core-diamond
+    // override for the shared `sdl_gamepad` sub-package.
     .dir_name = "wgpu",
     .dep_name = "labelle_wgpu",
     .loop_style = .loop,
@@ -20,7 +21,7 @@
         .link = "build_fragments/link.txt",
     },
     .params = .{
-        .backend_dep = .{},
+        .backend_dep = .{ "gamepad_enabled", "gamepad_hidapi" },
         .link = .{},
     },
 
@@ -30,39 +31,54 @@
     .id = "labelle.wgpu",
 
     // Declared capabilities (#453) — what wgpu ACTUALLY implements TODAY. wgpu
-    // is a young DESKTOP-ONLY backend (text is still a polish TODO
-    // per assembler#287), so this set is deliberately minimal — declaring only
-    // what the code genuinely does, never aspirational features.
+    // is a young DESKTOP-ONLY backend, so this set is deliberately minimal —
+    // declaring only what the code genuinely does, never aspirational features.
     //
     //   - `.compressed_textures` — `gfx/texture.zig` decodes the ASTC container
     //     (`isCompressed`) and uploads it GPU-native (`uploadCompressed` /
     //     `getCompressedTexture`, #341). The window submitter requests the ASTC
     //     device feature.
-    //   - `.gamepad_polling` — `input.zig` reads GLFW gamepad state (buttons,
-    //     axes, rising edges) in the canonical numbering labelle-bgfx uses.
-    //     Controllers GLFW has no SDL mapping for read as released / 0.
+    //   - `.gamepad_polling` — `input.zig` reads gamepads (buttons, axes,
+    //     rising edges) in the canonical numbering labelle-bgfx uses: through
+    //     the shared SDL source (labelle-sdl-gamepad) by default, or through
+    //     GLFW with `.gamepad = .none` (controllers GLFW has no mapping for
+    //     then read as released / 0).
+    //   - `.screenshots`      — `window.zig` `takeScreenshot` reads the frame
+    //     back (MSAA resolve into a copyable texture → MAP_READ buffer) and
+    //     writes PNG (TGA/BMP for those extensions) at exactly the requested
+    //     path. The desktop template drives it from `--screenshot`/`--after`.
+    //   - `.audio_ogg`       — `audio.zig` implements the audio-loader seam
+    //     (`decodeAudio` / `uploadSound` / `unloadSound(Sound)`) over
+    //     labelle-audio's `labelle-audio-decode` (OGG via stb_vorbis, MP3 via
+    //     dr_mp3, WAV), resampled to the 48 kHz mixer rate; the legacy
+    //     `loadSound`/`loadMusic` also decode .ogg/.mp3 by extension. Output
+    //     goes to a miniaudio playback device (CoreAudio / WASAPI / ALSA-Pulse).
+    //   - `.fonts` — the font-atlas LOADER seam, in `gfx/font_ttf.zig`:
+    //     `decodeFont` bakes a TTF/OTF with the vendored stb_truetype
+    //     (`src/c/`), `uploadFontAtlas` registers the coverage atlas as an
+    //     RGBA8 texture slot sampled bilinearly, `unloadFontAtlas` frees it,
+    //     plus `FontAtlas`/`DecodedFont`/`FontBakeParams` and the glyph types.
+    //     `registerCatalogFont`/`unregisterCatalogFont` map the assembler
+    //     adapter's FontId to the atlas, and `drawTextWithFont` (core#75)
+    //     draws with it as sprite quads; a null/unknown handle falls back to
+    //     the embedded 8x8 `drawText` face.
     //
     // NOT declared (the code does not implement these yet):
-    //   - `.fonts`            — the `.fonts` capability denotes the font-atlas
-    //                           LOADER seam (decodeFont / uploadFontAtlas /
-    //                           FontAtlas), which wgpu does NOT implement. It has
-    //                           only an embedded 8x8 bitmap `drawText` — not a
-    //                           loadable atlas — so a font-RESOURCE project must
-    //                           reject wgpu (codex, PR #2).
-    //   - `.screenshots`      — no takeScreenshot / framebuffer readback path.
     //   - `.raw_gui_adapter`  — no in-backend imgui adapter.
-    //   - `.audio_ogg`        — the audio adapter only wires the mixer's WAV
-    //                           path (`loadSound`/`loadMusic`); it has no
-    //                           `decodeAudio`/`uploadSound` seam, so the OGG/MP3
-    //                           decoders labelle-audio has since 0.6 are unused.
     //   - `.surface_loss`     — the surface reconfigure in window.zig handles
     //                           desktop DPI/resize/fullscreen, NOT the mobile GPU
     //                           surface destroy/recreate lifecycle.
-    //   - `.headless`         — wgpu always creates a GLFW window.
+    //   - `.headless`         — "runs with no window surface". `--headless`
+    //                           only hides the GLFW window (like bgfx's
+    //                           fallback path, and bgfx doesn't declare it
+    //                           either); a display server is still required.
     //   - `.wasm` / `.android` / `.ios` — wgpu is desktop-only (the CLI rejects
     //                           wgpu+wasm); it has no mobile/web target.
     .capabilities = .{
         .compressed_textures,
         .gamepad_polling,
+        .screenshots,
+        .audio_ogg,
+        .fonts,
     },
 }

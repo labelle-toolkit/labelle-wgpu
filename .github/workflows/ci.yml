@@ -20,14 +20,18 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-      - name: Install GLFW deps (Linux)
+      # GLFW deps, plus SDL2 for the default shared SDL gamepad source.
+      - name: Install GLFW + SDL2 deps (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxinerama-dev libxrandr-dev
+          sudo apt-get install -y libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxinerama-dev libxrandr-dev libsdl2-dev
       # Runs CPU helpers and the headless window contract, plus module
       # compile-checks. No native wgpu/Metal renderer is initialized.
       - name: Build + test
         run: zig build test
+      # `.gamepad = .none`: no SDL, gamepads through GLFW.
+      - name: Build + test (gamepad via GLFW)
+        run: zig build test -Dgamepad_enabled=false
 
   build-test-macos:
     name: build + test and Metal examples (macos-latest)
@@ -51,9 +55,19 @@ jobs:
           key: wgpu-ex-${{ runner.os }}-${{ hashFiles('labelle-wgpu/build.zig.zon', 'labelle-wgpu/example/build.zig.zon') }}
           restore-keys: |
             wgpu-ex-${{ runner.os }}-
+      # The shared SDL desktop gamepad source (labelle-sdl-gamepad) links SDL2.
+      - name: Install SDL2
+        run: brew install sdl2
       - name: Build + test
         working-directory: labelle-wgpu
         run: zig build test
+      # Compile proof for Windows, SDL path included (test objects only, so
+      # no Windows SDL2 is needed). Runs here rather than on Linux because
+      # wgpu_native_zig names `OleAut32`/`Ole32` in mixed case, which only
+      # resolves against Zig's MinGW libs on a case-insensitive filesystem.
+      - name: Cross-compile tests (x86_64-windows-gnu)
+        working-directory: labelle-wgpu
+        run: zig build test -Dtarget=x86_64-windows-gnu
       # Real Apple render path: links Metal/QuartzCore/Foundation + compiles the
       # CAMetalLayer surface in window.zig.
       - name: Build the demo
@@ -99,5 +113,10 @@ jobs:
               || { echo "E: generated build.zig missing linkFramework(\"$fw\")"; exit 1; }
           done
           echo "PASS: generated wgpu build.zig links Foundation/QuartzCore/Metal"
+          # The manifest's desktop dep_options must forward the gamepad toggle
+          # (`.gamepad` unset resolves to `.auto` for wgpu).
+          grep -qF '.gamepad_enabled = true, .gamepad_hidapi = false' .labelle/wgpu_desktop/build.zig \
+            || { echo "E: generated build.zig does not forward the gamepad toggles"; exit 1; }
+          echo "PASS: generated wgpu build.zig forwards gamepad_enabled/gamepad_hidapi"
           cd .labelle/wgpu_desktop
           zig build

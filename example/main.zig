@@ -2,6 +2,8 @@
 ///
 /// A comprehensive example showcasing all WebGPU backend features:
 ///   - Procedural shapes: rectangles, circles, polygons, lines, triangles, text
+///   - TrueType text: a TTF baked with `decodeFont` / `uploadFontAtlas` and
+///     drawn with `drawTextWithFont` (the `.fonts` capability)
 ///   - Camera with lerp follow, zoom, and reset
 ///   - Gizmo overlay (bounding boxes, labels, velocity arrows, grid)
 ///   - Audio: sound effects and music (WAV-based PCM mixer)
@@ -16,6 +18,10 @@
 ///   R                  — Reset camera zoom and position
 ///   Escape             — Quit
 ///   Mouse wheel        — Zoom in/out
+///
+/// Screenshot: `LABELLE_SCREENSHOT_PATH=/tmp/shot.png zig build run` captures
+/// frame 30 to that path and exits; add `LABELLE_HEADLESS=1` to keep the
+/// window hidden.
 const std = @import("std");
 const gfx = @import("gfx");
 const window = @import("window");
@@ -164,6 +170,43 @@ fn makeCheckerSprite() ?gfx.Texture {
         .width = SPRITE_SIZE,
         .height = SPRITE_SIZE,
     }) catch null;
+}
+
+// TrueType demo font (Roboto Medium, the backend's test fixture — wired by
+// example/build.zig as the anonymous import `demo_font`).
+const demo_font_ttf = @embedFile("demo_font");
+var demo_font_atlas: ?gfx.FontAtlas = null;
+/// Any u32 works as long as registration and drawing agree; in a generated
+/// game the assembler's adapter mints it from the engine's FontId.
+const DEMO_FONT_HANDLE: gfx.FontHandle = 1;
+
+/// Bake + upload the TTF and register it under `DEMO_FONT_HANDLE`. On any
+/// failure `drawTextWithFont` simply falls back to the built-in 8x8 face.
+fn loadDemoFont() void {
+    const allocator = std.heap.page_allocator;
+    const params = gfx.FontBakeParams{
+        .pixel_height = 32,
+        // ASCII + Latin-1 supplement, so the UTF-8 line below renders.
+        .ranges = &.{.{ .first = 0x20, .last = 0x100 }},
+        .atlas_width = 512,
+        .atlas_height = 512,
+    };
+    const decoded = gfx.decodeFont("ttf", demo_font_ttf, &params, allocator) catch |err| {
+        std.log.warn("demo font decode failed: {s}", .{@errorName(err)});
+        return;
+    };
+    defer {
+        allocator.free(decoded.bitmap);
+        allocator.free(decoded.glyphs);
+        allocator.free(decoded.codepoint_index);
+        allocator.free(decoded.kerning);
+    }
+    const atlas = gfx.uploadFontAtlas(decoded) catch |err| {
+        std.log.warn("demo font upload failed: {s}", .{@errorName(err)});
+        return;
+    };
+    gfx.registerCatalogFont(DEMO_FONT_HANDLE, atlas);
+    demo_font_atlas = atlas;
 }
 
 // ── Delta time (fixed step approximation) ─────────────────────────────
@@ -503,6 +546,11 @@ fn renderHud() void {
         }
     }
 
+    // TrueType text (baked atlas, bilinear-sampled sprite quads).
+    gfx.drawTextWithFont("TrueType text via drawTextWithFont", 10, 76, 28, gfx.white, DEMO_FONT_HANDLE);
+    gfx.drawTextWithFont("Roboto Medium, kerning AV To, UTF-8: \xc2\xa1Ol\xc3\xa9, se\xc3\xb1or!", 10, 110, 18, gfx.color(255, 210, 120, 255), DEMO_FONT_HANDLE);
+    gfx.drawTextWithFont("Ag", 10, 134, 64, gfx.color(120, 200, 255, 255), DEMO_FONT_HANDLE);
+
     // FPS placeholder (static text since we lack runtime formatting without allocator)
     gfx.drawText("60 FPS", SCREEN_W - 80, 10, 14, gfx.color(200, 200, 100, 220));
 
@@ -567,14 +615,23 @@ fn renderHud() void {
 
 // ── Main ──────────────────────────────────────────────────────────────
 
+/// Frame captured when `LABELLE_SCREENSHOT_PATH` is set.
+const SCREENSHOT_FRAME = 30;
+
 pub fn main() void {
     // --- Initialize window ---
+    if (window.isHeadless()) window.setConfigFlags(.{ .window_hidden = true });
+    const screenshot_path: ?[:0]const u8 = if (std.c.getenv("LABELLE_SCREENSHOT_PATH")) |p| std.mem.span(p) else null;
+    var frame: u32 = 0;
     window.initWindow(SCREEN_W, SCREEN_H, "LaBelle v2 \xe2\x80\x94 WebGPU Backend Demo");
     window.setTargetFPS(60);
     gfx.setScreenSize(SCREEN_W, SCREEN_H);
 
     // --- Create the checkerboard sprite (in-memory, no asset file) ---
     sprite_tex = makeCheckerSprite();
+
+    // --- Bake the TrueType demo font ---
+    loadDemoFont();
 
     // --- Load audio assets (best-effort, files may not exist) ---
     sfx_id = audio.loadSound("assets/jump.wav");
@@ -608,11 +665,19 @@ pub fn main() void {
         // Screen-space HUD (no camera transform)
         renderHud();
 
+        frame += 1;
+        const capture = screenshot_path != null and frame == SCREENSHOT_FRAME;
+        if (capture) window.takeScreenshot(screenshot_path.?);
         window.endFrame();
+        if (capture) break;
     }
 
     // --- Cleanup ---
     if (sprite_tex) |tex| gfx.unloadTexture(tex);
+    if (demo_font_atlas) |atlas| {
+        gfx.unregisterCatalogFont(DEMO_FONT_HANDLE);
+        gfx.unloadFontAtlas(atlas);
+    }
     if (sfx_id != 0) audio.unloadSound(sfx_id);
     if (music_id != 0) audio.unloadMusic(music_id);
     window.closeWindow();
