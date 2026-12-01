@@ -1260,6 +1260,13 @@ pub fn takeScreenshot(path: [:0]const u8) void {
     has_pending_screenshot = true;
 }
 
+/// True while a `takeScreenshot` request has not been read back yet (a frame
+/// with no swapchain texture keeps it). The template holds a `--ticks` exit
+/// open on this so the run doesn't end before the file is written.
+pub fn screenshotPending() bool {
+    return has_pending_screenshot;
+}
+
 // ── `labelle run` automation knobs (assembler#361) ───────────────────────
 // labelle-cli turns `--headless` / `--uncapped` / `--ticks=N` into the env
 // vars below (`--uncapped` and `--ticks` imply `--headless`). Same decls and

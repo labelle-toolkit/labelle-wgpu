@@ -85,10 +85,12 @@ const target_fps: u32 = {{fps}};
         window.endFrame();
 
         // `--ticks=N`: exit after N rendered frames, but not while a
-        // screenshot whose `--after` delay hasn't elapsed is still pending.
+        // screenshot is still due (`--after` not elapsed) or requested but not
+        // yet written (a frame with no swapchain texture keeps the request).
         if (headless_max_ticks != 0) {
             headless_tick_count += 1;
-            if (headless_tick_count >= headless_max_ticks and screenshot_req == null) break;
+            const shot_in_flight = if (comptime @hasDecl(window, "screenshotPending")) window.screenshotPending() else false;
+            if (headless_tick_count >= headless_max_ticks and screenshot_req == null and !shot_in_flight) break;
         }
     }
 }
