@@ -54,8 +54,10 @@
     //                           implemented. Under-claiming here is safe; a
     //                           gamepad-requiring project must reject wgpu.
     //   - `.raw_gui_adapter`  — no in-backend imgui adapter.
-    //   - `.audio_ogg`        — the audio adapter decodes WAV only (shared
-    //                           `labelle-audio` v0.2.1 has no OGG/Vorbis decoder).
+    //   - `.audio_ogg`        — the audio adapter only wires the mixer's WAV
+    //                           path (`loadSound`/`loadMusic`); it has no
+    //                           `decodeAudio`/`uploadSound` seam, so the OGG/MP3
+    //                           decoders labelle-audio has since 0.6 are unused.
     //   - `.surface_loss`     — the surface reconfigure in window.zig handles
     //                           desktop DPI/resize/fullscreen, NOT the mobile GPU
     //                           surface destroy/recreate lifecycle.
