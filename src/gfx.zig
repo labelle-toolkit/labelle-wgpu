@@ -78,6 +78,9 @@ pub const setScreenSize = state.setScreenSize;
 // `@hasDecl`) so mouse in framebuffer pixels maps to design space.
 pub const screenToDesign = state.screenToDesign;
 pub const designToPhysical = state.designToPhysical;
+// Physical framebuffer size for `Game.framebufferSize()` (#8).
+pub const physicalWidth = state.physicalWidth;
+pub const physicalHeight = state.physicalHeight;
 pub const getDesignWidth = state.getDesignWidth;
 pub const getDesignHeight = state.getDesignHeight;
 pub const setDesignSize = state.setDesignSize;
@@ -334,6 +337,14 @@ test "state: screenToDesign and designToPhysical round-trip incl. letterbox (#33
         try std.testing.expectApproxEqAbs(s[0], p.x, 1e-2);
         try std.testing.expectApproxEqAbs(s[1], p.y, 1e-2);
     }
+}
+
+test "state: physicalWidth/physicalHeight report the framebuffer, not the design (#8)" {
+    setDesignSize(800, 600);
+    setScreenSize(1600, 1200);
+    try std.testing.expectEqual(@as(i32, 1600), physicalWidth());
+    try std.testing.expectEqual(@as(i32, 1200), physicalHeight());
+    try std.testing.expectEqual(@as(i32, 800), getDesignWidth());
 }
 
 // ── PNG decoder tests ──────────────────────────────────────────────────
