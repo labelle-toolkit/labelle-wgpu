@@ -10,12 +10,14 @@ In a labelle project's `project.labelle`:
 
 ```zig
 .backend = .wgpu,
-.backend_package = .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.4.0" },
+.backend_package = .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.5.0" },
 ```
 
 Requires Zig 0.17.1 (labelle CLI 5.0.0 or newer, engine 5.x). The Zig 0.16 line stays on the `zig-0.16` branch (v0.3.0).
 
-(Once `.backend = .wgpu` is flipped to resolve here by default, the `.backend_package` line is optional.)
+With labelle-assembler 0.129.0 or newer, `.backend = .wgpu` alone resolves to 0.4.0; the `.backend_package` line pins 0.5.0.
+
+Renders with 4x MSAA and vsync (`fifo`). `setVsync(false)` switches to `immediate` or `mailbox` when the surface offers one, and the project's `fps` caps the loop. Gamepads are read through GLFW's gamepad mappings.
 
 ## Layout
 
