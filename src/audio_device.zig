@@ -1,4 +1,6 @@
-/// Desktop miniaudio playback device for the wgpu audio backend.
+/// miniaudio playback device for the wgpu audio backend: the OS device on the
+/// desktop, Web Audio in the browser (see `src/audio_device.c`). In the browser
+/// the "audio thread" is the main thread (ScriptProcessorNode callbacks).
 ///
 /// A `labelle-audio` `DeviceSink` (`ensureStarted` / `stop` / `framesMixed`):
 /// `src/audio.zig` instantiates `labelle_audio.Mixer(@This())`, and the device's
@@ -40,8 +42,9 @@ var open_failed: bool = false;
 var mix_fn: ?MixFn = null;
 
 /// Cumulative frames pushed through the device callback — the proof that a
-/// real device is pulling audio. Written on the audio thread.
-var frames_mixed: std.atomic.Value(u64) = .init(0);
+/// real device is pulling audio. Written on the audio thread. `usize`, not
+/// `u64`: wasm32 has no 64-bit atomics (64-bit on every desktop target).
+var frames_mixed: std.atomic.Value(usize) = .init(0);
 
 /// Audio-thread fill callback: miniaudio hands an s16 buffer of
 /// `frame_count * DEVICE_CHANNELS` samples; the mixer fills it (it takes its

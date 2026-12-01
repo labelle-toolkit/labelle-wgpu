@@ -23,10 +23,47 @@
 /// frame 30 to that path and exits; add `LABELLE_HEADLESS=1` to keep the
 /// window hidden.
 const std = @import("std");
+const builtin = @import("builtin");
 const gfx = @import("gfx");
 const window = @import("window");
 const input = @import("input");
 const audio = @import("audio");
+
+/// Browser build (`zig build -Dtarget=wasm32-emscripten`): the browser owns
+/// the event loop, so `main` hands `frame` to `emscripten_set_main_loop`
+/// instead of looping. Same shape as the backend's templates/wasm.txt.
+const is_web = builtin.target.os.tag == .emscripten;
+
+extern "c" fn emscripten_set_main_loop(func: *const fn () callconv(.c) void, fps: c_int, simulate_infinite_loop: c_int) void;
+extern "c" fn emscripten_console_log(str: [*:0]const u8) void;
+
+/// Zig's default panic and log handlers reach std code that does not compile
+/// for wasm32-emscripten; route logs to the browser console and trap on
+/// panic instead (same shims as templates/wasm.txt). Defaults on desktop.
+pub const std_options: std.Options = if (is_web) .{
+    .signal_stack_size = null,
+    .logFn = struct {
+        fn logFn(
+            comptime level: std.log.Level,
+            comptime scope: @TypeOf(.enum_literal),
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            _ = scope;
+            var buf: [512]u8 = undefined;
+            const line = std.mem.printSentinel(&buf, "[" ++ level.asText() ++ "] " ++ format, args, 0) catch return;
+            emscripten_console_log(line.ptr);
+        }
+    }.logFn,
+} else .{};
+
+pub const panic = if (is_web) std.debug.FullPanic(struct {
+    fn handler(msg: []const u8, ret_addr: ?usize) noreturn {
+        _ = msg;
+        _ = ret_addr;
+        @trap();
+    }
+}.handler) else std.debug.FullPanic(std.debug.defaultPanic);
 
 // ── GLFW key codes ────────────────────────────────────────────────────
 
@@ -183,7 +220,8 @@ const DEMO_FONT_HANDLE: gfx.FontHandle = 1;
 /// Bake + upload the TTF and register it under `DEMO_FONT_HANDLE`. On any
 /// failure `drawTextWithFont` simply falls back to the built-in 8x8 face.
 fn loadDemoFont() void {
-    const allocator = std.heap.page_allocator;
+    // libc on the web: Emscripten's malloc owns the wasm heap.
+    const allocator = if (is_web) std.heap.c_allocator else std.heap.page_allocator;
     const params = gfx.FontBakeParams{
         .pixel_height = 32,
         // ASCII + Latin-1 supplement, so the UTF-8 line below renders.
@@ -207,6 +245,22 @@ fn loadDemoFont() void {
     };
     gfx.registerCatalogFont(DEMO_FONT_HANDLE, atlas);
     demo_font_atlas = atlas;
+}
+
+/// A 0.15 s 880 Hz mono beep with a linear fade-out, registered through the
+/// audio-loader seam (`uploadSound`). Returns the sound id, or 0 on failure.
+fn makeBeep() u32 {
+    const rate = audio.DEVICE_SAMPLE_RATE;
+    const S = struct {
+        var pcm: [rate * 15 / 100]i16 = undefined;
+    };
+    for (&S.pcm, 0..) |*sample, i| {
+        const t: f32 = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(rate));
+        const fade: f32 = 1.0 - @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(S.pcm.len));
+        sample.* = @intFromFloat(@sin(t * 880.0 * 2.0 * std.math.pi) * fade * 8000.0);
+    }
+    const sound = audio.uploadSound(.{ .samples = &S.pcm, .sample_rate = rate, .channels = 1 }) catch return 0;
+    return sound.slot_index;
 }
 
 // ── Delta time (fixed step approximation) ─────────────────────────────
@@ -270,7 +324,7 @@ fn update() void {
     camera.target.y = lerp(camera.target.y, target_y, CAMERA_LERP);
 
     // Mouse wheel zoom
-    const wheel = input.getMouseWheelMove();
+    const wheel = takeWheel();
     if (wheel != 0) {
         camera.zoom += wheel * ZOOM_SPEED;
         camera.zoom = std.math.clamp(camera.zoom, MIN_ZOOM, MAX_ZOOM);
@@ -613,16 +667,70 @@ fn renderHud() void {
     }
 }
 
+// ── Frame ─────────────────────────────────────────────────────────────
+
+/// Web: requestAnimationFrame follows the display (120 Hz panels too), not
+/// the 60 FPS cap desktop gets from `setTargetFPS`, so step the 60 Hz
+/// simulation from measured time (at most 4 steps after a stall).
+var sim_accum: f64 = 0;
+/// Wheel movement latched by frames that ran no simulation step, so it
+/// reaches the next `update()` instead of being replaced by the next poll.
+var wheel_carry: f32 = 0;
+
+fn takeWheel() f32 {
+    if (!is_web) return input.getMouseWheelMove();
+    defer wheel_carry = 0;
+    return wheel_carry;
+}
+
+fn frame() callconv(.c) void {
+    // --- Update ---
+    if (is_web) {
+        wheel_carry += input.getMouseWheelMove();
+        sim_accum = @min(sim_accum + window.frameDuration(), 4 * DT);
+        while (sim_accum >= DT) : (sim_accum -= DT) update();
+    } else {
+        update();
+    }
+
+    // --- Render ---
+    window.beginFrame();
+    window.clearBackground(30, 30, 46, 255);
+
+    // World-space rendering (affected by camera)
+    gfx.beginMode2D(camera);
+    renderWorld();
+    renderGizmos();
+    gfx.endMode2D();
+
+    // Screen-space HUD (no camera transform)
+    renderHud();
+
+    // Desktop only: `takeScreenshot` is a no-op on the web.
+    if (screenshot_path) |path| {
+        frame_no += 1;
+        if (frame_no == SCREENSHOT_FRAME) {
+            window.takeScreenshot(path);
+            screenshot_taken = true;
+        }
+    }
+    window.endFrame();
+}
+
 // ── Main ──────────────────────────────────────────────────────────────
 
-/// Frame captured when `LABELLE_SCREENSHOT_PATH` is set.
+/// Frame captured when `LABELLE_SCREENSHOT_PATH` is set (desktop).
 const SCREENSHOT_FRAME = 30;
+var screenshot_path: ?[:0]const u8 = null;
+var frame_no: u32 = 0;
+var screenshot_taken = false;
 
 pub fn main() void {
     // --- Initialize window ---
     if (window.isHeadless()) window.setConfigFlags(.{ .window_hidden = true });
-    const screenshot_path: ?[:0]const u8 = if (std.c.getenv("LABELLE_SCREENSHOT_PATH")) |p| std.mem.span(p) else null;
-    var frame: u32 = 0;
+    if (!is_web) {
+        if (std.c.getenv("LABELLE_SCREENSHOT_PATH")) |p| screenshot_path = std.mem.span(p);
+    }
     window.initWindow(SCREEN_W, SCREEN_H, "LaBelle v2 \xe2\x80\x94 WebGPU Backend Demo");
     window.setTargetFPS(60);
     gfx.setScreenSize(SCREEN_W, SCREEN_H);
@@ -636,6 +744,9 @@ pub fn main() void {
     // --- Load audio assets (best-effort, files may not exist) ---
     sfx_id = audio.loadSound("assets/jump.wav");
     music_id = audio.loadMusic("assets/bgm.wav");
+    // No jump.wav: synthesize a short beep so Space plays something (and the
+    // output device opens) everywhere, the browser included.
+    if (sfx_id == 0) sfx_id = makeBeep();
 
     // Auto-play music if loaded
     if (music_id != 0) {
@@ -645,31 +756,16 @@ pub fn main() void {
     }
 
     // --- Main loop ---
+    if (is_web) {
+        // fps 0 = requestAnimationFrame; never returns (simulate_infinite_loop).
+        emscripten_set_main_loop(&frame, 0, 1);
+        return;
+    }
     while (!window.shouldQuit()) {
-        // Check for quit
+        // Check for quit (there is nothing to quit to in a browser tab)
         if (input.isKeyDown(KEY_ESCAPE)) break;
-
-        // --- Update ---
-        update();
-
-        // --- Render ---
-        window.beginFrame();
-        window.clearBackground(30, 30, 46, 255);
-
-        // World-space rendering (affected by camera)
-        gfx.beginMode2D(camera);
-        renderWorld();
-        renderGizmos();
-        gfx.endMode2D();
-
-        // Screen-space HUD (no camera transform)
-        renderHud();
-
-        frame += 1;
-        const capture = screenshot_path != null and frame == SCREENSHOT_FRAME;
-        if (capture) window.takeScreenshot(screenshot_path.?);
-        window.endFrame();
-        if (capture) break;
+        frame();
+        if (screenshot_taken) break;
     }
 
     // --- Cleanup ---

@@ -17,7 +17,15 @@
 pub const targets_window_contract: u32 = 1;
 const std = @import("std");
 const builtin = @import("builtin");
-const glfw = @import("zglfw");
+/// wasm32-emscripten (browser WebGPU through emdawnwebgpu). There is no GLFW
+/// on the web: the surface comes from the `#canvas` selector, the adapter and
+/// device arrive asynchronously, and the browser drives the frame
+/// (`emscripten_set_main_loop`, templates/wasm.txt). `wgpu` is then
+/// `src/web/wgpu.zig`, a binding with the same API as `wgpu_native_zig`, so
+/// the render code below is shared.
+const is_web = builtin.target.os.tag == .emscripten;
+const glfw = if (is_web) struct {} else @import("zglfw");
+const web = if (is_web) @import("web/platform.zig") else struct {};
 const wgpu = @import("wgpu");
 const gfx = @import("gfx");
 const input = @import("input");
@@ -37,7 +45,7 @@ pub const ConfigFlags = struct {
 /// frame by `ensureSurface()` (DPI move / resize / fullscreen toggle).
 var screen_w: i32 = 800;
 var screen_h: i32 = 600;
-var glfw_window: ?*glfw.Window = null;
+var glfw_window: if (is_web) ?*anyopaque else ?*glfw.Window = null;
 /// Frame cap from `setTargetFPS` (the template passes the project's `fps`).
 /// <= 0 means uncapped (vsync alone paces the loop). Read in `endFrame`.
 var target_fps_val: i32 = 0;
@@ -66,6 +74,7 @@ pub fn setConfigFlags(flags: ConfigFlags) void {
 /// 2x), and it's the size the wgpu swapchain must match for crisp rendering.
 /// Returns the cached `screen_w/h` before the window exists.
 fn framebufferSize() [2]i32 {
+    if (comptime is_web) return web.canvasSize() orelse .{ screen_w, screen_h };
     if (glfw_window) |win| {
         const fb = win.getFramebufferSize();
         return .{ @intCast(fb[0]), @intCast(fb[1]) };
@@ -110,7 +119,7 @@ var gpu_ready = false;
 /// an ASTC texture would fail), so they're skipped with a one-time warning.
 var astc_supported = false;
 var astc_unsupported_warned = false;
-var io_threaded: ?std.Io.Threaded = null;
+var io_threaded: if (is_web) ?void else ?std.Io.Threaded = null;
 var instance: ?*wgpu.Instance = null;
 var surface: ?*wgpu.Surface = null;
 var device: ?*wgpu.Device = null;
@@ -419,16 +428,12 @@ fn initGpu() void {
         log.warn("wgpu device request failed; rendering disabled", .{});
         return;
     };
-    if (astc_supported) {
-        log.info("wgpu: ASTC compressed-texture feature enabled", .{});
-    }
     // The adapter is only needed to create the device; drop our reference now.
     defer adapter.release();
-    queue = device.?.getQueue() orelse return;
+    finishGpuInit(adapter);
+}
 
-    // Which non-vsync present modes this surface offers, for `setVsync(false)`.
-    immediate_supported = false;
-    mailbox_supported = false;
+fn probePresentModes(adapter: *wgpu.Adapter) void {
     var caps: wgpu.SurfaceCapabilities = undefined;
     if (surface.?.getCapabilities(adapter, &caps) == .success) {
         defer caps.freeMembers();
@@ -438,6 +443,22 @@ fn initGpu() void {
             else => {},
         };
     }
+}
+
+/// Everything after the device exists: queue, present-mode probe, surface
+/// configure, pipelines and buffers. Sets `gpu_ready` on success. Desktop
+/// calls it from `initGpu`; the web build from its device callback.
+fn finishGpuInit(adapter: *wgpu.Adapter) void {
+    if (astc_supported) {
+        log.info("wgpu: ASTC compressed-texture feature enabled", .{});
+    }
+    queue = device.?.getQueue() orelse return;
+
+    // Which non-vsync present modes this surface offers, for `setVsync(false)`.
+    immediate_supported = false;
+    mailbox_supported = false;
+    // The browser canvas only presents `fifo` (paced by requestAnimationFrame).
+    if (comptime !is_web) probePresentModes(adapter);
 
     configureSurface();
 
@@ -497,6 +518,121 @@ fn initGpu() void {
     initSpritePipeline();
 
     gpu_ready = true;
+}
+
+// ── Web GPU init (asynchronous) ─────────────────────────────────────────
+// The browser hands out the adapter and device through promises, so there is
+// no blocking `requestAdapterSync`/`requestDeviceSync` on the web (and no
+// ASYNCIFY). `initGpuWeb` creates the instance and the `#canvas` surface and
+// asks for an adapter; the callbacks below run later, from the browser event
+// loop, once the main loop is already ticking. Until `finishGpuInit` sets
+// `gpu_ready`, `endFrame` drops each frame's draw list.
+
+/// Bumped by every web `initWindow` and `closeWindow`. The adapter/device
+/// callbacks carry the value current when they were requested and drop their
+/// result if it changed meanwhile, so a request still pending at close can't
+/// bring GPU state back after `closeWindow` released it.
+var web_init_generation: usize = 0;
+
+fn webGenerationToken() ?*anyopaque {
+    return @ptrFromInt(web_init_generation);
+}
+
+fn webGenerationCurrent(token: ?*anyopaque) bool {
+    return @intFromPtr(token) == web_init_generation;
+}
+
+fn initGpuWeb() void {
+    web_init_generation +%= 1;
+    instance = wgpu.Instance.create(null) orelse {
+        log.warn("WebGPU instance creation failed; rendering disabled", .{});
+        return;
+    };
+    const source = wgpu.EmscriptenSurfaceSourceCanvasHTMLSelector{
+        .selector = wgpu.StringView.fromSlice(web.canvas_selector),
+    };
+    surface = instance.?.createSurface(&.{ .next_in_chain = &source.chain }) orelse {
+        log.warn("WebGPU surface creation for {s} failed; rendering disabled", .{web.canvas_selector});
+        return;
+    };
+    _ = instance.?.requestAdapter(&.{ .compatible_surface = surface }, .{ .callback = onWebAdapter, .userdata1 = webGenerationToken() });
+}
+
+fn onWebAdapter(
+    status: wgpu.RequestAdapterStatus,
+    adapter_opt: ?*wgpu.Adapter,
+    message: wgpu.StringView,
+    generation: ?*anyopaque,
+    _: ?*anyopaque,
+) callconv(.c) void {
+    if (!webGenerationCurrent(generation)) {
+        if (adapter_opt) |a| a.release();
+        return;
+    }
+    const adapter = adapter_opt orelse {
+        log.warn("WebGPU adapter request failed (status {d}): {s}; rendering disabled", .{ @backingInt(status), message.toSlice() orelse "?" });
+        return;
+    };
+    // Same best-effort ASTC request as desktop (see `initGpu`).
+    astc_supported = adapter.hasFeature(.texture_compression_astc);
+    const required_features = [_]wgpu.FeatureName{.texture_compression_astc};
+    const device_desc = wgpu.DeviceDescriptor{
+        .required_feature_count = if (astc_supported) required_features.len else 0,
+        .required_features = &required_features,
+        .device_lost_callback_info = .{ .callback = onWebDeviceLost, .userdata1 = webGenerationToken() },
+        .uncaptured_error_callback_info = .{ .callback = onWebUncapturedError },
+    };
+    _ = adapter.requestDevice(&device_desc, .{ .callback = onWebDevice, .userdata1 = adapter, .userdata2 = webGenerationToken() });
+}
+
+fn onWebDevice(
+    status: wgpu.RequestDeviceStatus,
+    device_opt: ?*wgpu.Device,
+    message: wgpu.StringView,
+    userdata1: ?*anyopaque,
+    generation: ?*anyopaque,
+) callconv(.c) void {
+    const adapter: *wgpu.Adapter = @ptrCast(userdata1.?);
+    defer adapter.release();
+    if (!webGenerationCurrent(generation)) {
+        if (device_opt) |d| d.release();
+        return;
+    }
+    device = device_opt orelse {
+        log.warn("WebGPU device request failed (status {d}): {s}; rendering disabled", .{ @backingInt(status), message.toSlice() orelse "?" });
+        return;
+    };
+    // The canvas may have been resized while the device was pending.
+    const fb = framebufferSize();
+    screen_w = fb[0];
+    screen_h = fb[1];
+    finishGpuInit(adapter);
+    if (gpu_ready) log.info("WebGPU ready ({d}x{d})", .{ screen_w, screen_h });
+}
+
+fn onWebDeviceLost(
+    _: *const ?*wgpu.Device,
+    reason: wgpu.DeviceLostReason,
+    message: wgpu.StringView,
+    generation: ?*anyopaque,
+    _: ?*anyopaque,
+) callconv(.c) void {
+    // Destroyed / cancelled are our own teardown, not an error, and a device
+    // from a previous window must not touch the current one's state.
+    if (reason == .destroyed or reason == .callback_cancelled) return;
+    if (!webGenerationCurrent(generation)) return;
+    gpu_ready = false;
+    log.warn("WebGPU device lost (reason {d}): {s}", .{ @backingInt(reason), message.toSlice() orelse "?" });
+}
+
+fn onWebUncapturedError(
+    _: *const ?*wgpu.Device,
+    error_type: wgpu.ErrorType,
+    message: wgpu.StringView,
+    _: ?*anyopaque,
+    _: ?*anyopaque,
+) callconv(.c) void {
+    log.warn("WebGPU error (type {d}): {s}", .{ @backingInt(error_type), message.toSlice() orelse "?" });
 }
 
 /// Build the textured-quad pipeline: bind group layout (texture + sampler),
@@ -784,6 +920,8 @@ pub fn initWindow(width_px: i32, height_px: i32, title: [:0]const u8) void {
     screen_w = width_px;
     screen_h = height_px;
 
+    if (comptime is_web) return initWindowWeb(width_px, height_px);
+
     glfw.init() catch return;
 
     // WebGPU uses GLFW without an OpenGL context. Hints are set via the
@@ -817,6 +955,21 @@ pub fn initWindow(width_px: i32, height_px: i32, title: [:0]const u8) void {
     if (glfw_window) |win| {
         input.setWindow(win);
     }
+}
+
+/// Web `initWindow`: no GLFW. Size the `#canvas` drawing buffer to the
+/// requested window (as GLFW's emscripten window creation does), start the
+/// asynchronous GPU init and register the HTML5 input callbacks. The title
+/// is the page's business (the shell), so it is ignored here.
+fn initWindowWeb(width_px: i32, height_px: i32) void {
+    web.setCanvasSize(width_px, height_px);
+    gfx.setDesignSize(width_px, height_px);
+    const fb = framebufferSize();
+    screen_w = fb[0];
+    screen_h = fb[1];
+    gfx.setScreenSize(screen_w, screen_h);
+    initGpuWeb();
+    input.initWebInput(web.canvas_selector);
 }
 
 pub fn closeWindow() void {
@@ -861,8 +1014,13 @@ pub fn closeWindow() void {
         s.release();
         surface = null;
     }
-    if (glfw_window) |win| win.destroy();
-    glfw.terminate();
+    if (comptime is_web) {
+        // Invalidate a still-pending adapter/device request.
+        web_init_generation +%= 1;
+    } else {
+        if (glfw_window) |win| win.destroy();
+        glfw.terminate();
+    }
     glfw_window = null;
     // The GPU resources above are released — mark not-ready so a stray
     // `endFrame`/`ensureSurface` after close (or before a re-init's `initGpu`)
@@ -891,7 +1049,7 @@ pub fn height() i32 {
 /// monotonic clock; the first call seeds the baseline and returns one nominal
 /// 60 Hz step rather than the (large) time-since-glfwInit.
 pub fn frameDuration() f64 {
-    const now = glfw.getTime();
+    const now = monotonicSeconds();
     if (last_frame_time == 0) {
         last_frame_time = now;
         return 1.0 / 60.0;
@@ -900,6 +1058,12 @@ pub fn frameDuration() f64 {
     last_frame_time = now;
     return dt;
 }
+/// GLFW's clock on desktop, `performance.now()` on the web.
+fn monotonicSeconds() f64 {
+    if (comptime is_web) return web.nowSeconds();
+    return glfw.getTime();
+}
+
 /// Ask the window to end the run loop. GLFW has its own close flag too, but a
 /// programmatic engine/script quit latches here; `shouldQuit` ORs it in (no
 /// behavior change unless something calls this).
@@ -912,6 +1076,8 @@ pub fn requestQuit() void {
 /// contract).
 pub fn shouldQuit() bool {
     if (quit_requested) return true;
+    // The browser owns the event loop on the web: there is no close button.
+    if (comptime is_web) return false;
     if (glfw_window) |win| return win.shouldClose();
     return true;
 }
@@ -920,6 +1086,7 @@ pub fn shouldQuit() bool {
 /// backend: GLFW reports a window bound to a monitor as fullscreen. Returns
 /// false before the window exists.
 pub fn isFullscreen() bool {
+    if (comptime is_web) return web.isFullscreen();
     const win = glfw_window orelse return false;
     return win.getMonitor() != null;
 }
@@ -936,6 +1103,7 @@ pub fn isFullscreen() bool {
 /// mode (wrong on HiDPI). Idempotent — a no-op when already in the requested
 /// mode or before the window exists.
 pub fn setFullscreen(on: bool) void {
+    if (comptime is_web) return web.setFullscreen(on);
     const win = glfw_window orelse return;
     const already = win.getMonitor() != null;
     if (already == on) return;
@@ -953,6 +1121,15 @@ pub fn setFullscreen(on: bool) void {
     } else {
         win.setMonitor(null, windowed_x, windowed_y, windowed_w, windowed_h, 0);
     }
+}
+
+/// Whether fullscreen can be entered at all. Always true for a desktop
+/// window; on the web false on iPhone Safari or in an iframe without
+/// `allowfullscreen`, so the settings UI can grey the option out (same decl
+/// as labelle-bgfx; templates/wasm.txt probes it).
+pub fn fullscreenAvailable() bool {
+    if (comptime is_web) return web.fullscreenAvailable();
+    return glfw_window != null;
 }
 
 /// Cap the loop at `fps` frames per second (<= 0: uncapped). `endFrame`
@@ -973,6 +1150,8 @@ pub fn setVsync(on: bool) void {
 
 /// Sleep out what is left of this frame's `setTargetFPS` budget.
 fn waitForFrameCap() void {
+    // requestAnimationFrame paces the browser's frame callback.
+    if (comptime is_web) return;
     if (target_fps_val <= 0) return;
     const budget = 1.0 / @as(f64, @floatFromInt(target_fps_val));
     const now = glfw.getTime();
@@ -1008,9 +1187,10 @@ pub fn endFrame() void {
     // the GPU failed to initialise or no swapchain texture was available
     // (minimized), so those loops do not spin.
     defer waitForFrameCap();
-    if (!gpu_ready) return;
-
+    // Drain the draw list even when nothing can be drawn (the web device is
+    // still being created, or GPU init failed), so it never piles up.
     const frame = gfx.consumeFrame();
+    if (!gpu_ready) return;
 
     var surface_texture: wgpu.SurfaceTexture = undefined;
     surface.?.getCurrentTexture(&surface_texture);
@@ -1020,7 +1200,8 @@ pub fn endFrame() void {
     // presented — even when an intermediate step below bails — or the
     // acquire/present pairing breaks and a transient GPU failure can
     // wedge the swapchain permanently. submitFrame's early returns just
-    // skip the draw; the present still runs.
+    // skip the draw; the present still runs. (On the web `present` is a
+    // no-op: the browser shows the canvas when the frame callback returns.)
     defer _ = surface.?.present();
 
     submitFrame(texture, frame);
@@ -1045,7 +1226,8 @@ fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
     // except on a screenshot frame, where `encodeCapture` resolves them a
     // second time into a copyable texture.
     const msaa = msaa_view orelse return;
-    const capturing = has_pending_screenshot;
+    // Never on the web: `takeScreenshot` does not queue there (see it).
+    const capturing = !is_web and has_pending_screenshot;
     const color_attachment = wgpu.ColorAttachment{
         .view = msaa,
         .resolve_target = view,
@@ -1108,9 +1290,11 @@ fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
     pass.release();
 
     var capture: ?Capture = null;
-    if (capturing) {
-        has_pending_screenshot = false;
-        capture = encodeCapture(encoder, msaa);
+    if (comptime !is_web) {
+        if (capturing) {
+            has_pending_screenshot = false;
+            capture = encodeCapture(encoder, msaa);
+        }
     }
     defer if (capture) |c| c.release();
 
@@ -1118,7 +1302,9 @@ fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
     defer command.release();
     queue.?.submit(&[_]*const wgpu.CommandBuffer{command});
 
-    if (capture) |c| writeCapture(c, std.mem.sliceTo(&pending_screenshot_buf, 0));
+    if (comptime !is_web) {
+        if (capture) |c| writeCapture(c, std.mem.sliceTo(&pending_screenshot_buf, 0));
+    }
 }
 
 // ── Screenshots (labelle-cli#227) ─────────────────────────────────────────
@@ -1133,6 +1319,7 @@ fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
 /// temporary string.
 var pending_screenshot_buf: [1024:0]u8 = @splat(0);
 var has_pending_screenshot: bool = false;
+var screenshot_web_warned: bool = false;
 
 /// wgpu's required `bytes_per_row` alignment for texture↔buffer copies.
 const copy_row_alignment: u32 = 256;
@@ -1275,7 +1462,20 @@ fn writeCapture(c: Capture, path: []const u8) void {
 /// `endFrame` returns. The format follows the extension (`.tga`, `.bmp`,
 /// otherwise PNG) and the file is written at exactly `path`. A frame with no
 /// swapchain texture (minimised window) keeps the request for the next one.
+///
+/// On the web this logs once and does nothing: the readback waits for
+/// `mapAsync` by blocking in `device.poll`, which a browser frame can't do
+/// (the map resolves only after control returns to the event loop), and the
+/// page has no file system to write `path` to. The decl stays so `@hasDecl`
+/// probes compile the same on every target.
 pub fn takeScreenshot(path: [:0]const u8) void {
+    if (comptime is_web) {
+        if (!screenshot_web_warned) {
+            screenshot_web_warned = true;
+            log.warn("screenshot: takeScreenshot is not supported in the browser build; {s} not written", .{path});
+        }
+        return;
+    }
     if (path.len >= pending_screenshot_buf.len) {
         log.err("screenshot path too long (max {d} bytes): {s}", .{ pending_screenshot_buf.len - 1, path });
         return;

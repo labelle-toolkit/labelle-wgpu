@@ -488,10 +488,11 @@ pub fn uploadFontAtlas(decoded: DecodedFont) !FontAtlas {
     if (decoded.bitmap.len != expected) return error.FontUploadFailed;
     const rgba_len = std.math.mul(usize, expected, 4) catch return error.FontUploadFailed;
 
-    const rgba = std.heap.page_allocator.alloc(u8, rgba_len) catch return error.FontUploadFailed;
+    // `adoptRgba` takes ownership and frees with `texture.heap` (libc on the web).
+    const rgba = texture.heap.alloc(u8, rgba_len) catch return error.FontUploadFailed;
     expandCoverageToRgba(decoded.bitmap, rgba);
     const tex = texture.adoptRgba(rgba, decoded.width, decoded.height, true) catch {
-        std.heap.page_allocator.free(rgba);
+        texture.heap.free(rgba);
         return error.FontUploadFailed;
     };
 
@@ -530,8 +531,8 @@ pub fn unloadFontAtlas(atlas: FontAtlas) void {
 pub const MAX_CATALOG_FONTS = 64;
 
 /// Allocator for the retained metric copies. `var` so tests can swap in a
-/// leak-checking allocator.
-pub var metrics_allocator: std.mem.Allocator = std.heap.page_allocator;
+/// leak-checking allocator. libc on the web, as for texture storage.
+pub var metrics_allocator: std.mem.Allocator = texture.heap;
 
 const CatalogFontSlot = struct {
     texture_id: u32,

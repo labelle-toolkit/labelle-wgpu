@@ -25,6 +25,16 @@
 // a failed open here must mean "no real device".
 #define MA_NO_NULL
 
+// Browser (wasm32-emscripten): only the Web Audio backend, which drives a
+// ScriptProcessorNode on the main thread (no AudioWorklet, so no
+// SharedArrayBuffer and no COOP/COEP headers), as labelle-bgfx's web build
+// does. miniaudio resumes the suspended AudioContext on the first user
+// gesture. build.zig compiles this TU with -std=gnu99 there (EM_ASM).
+#ifdef __EMSCRIPTEN__
+#define MA_ENABLE_ONLY_SPECIFIC_BACKENDS
+#define MA_ENABLE_WEBAUDIO
+#endif
+
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 

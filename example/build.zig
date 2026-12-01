@@ -26,6 +26,8 @@ pub fn build(b: *std.Build) void {
     // example ships no font of its own.
     exe_mod.addAnonymousImport("demo_font", .{ .root_source_file = wgpu_backend.path("tests/fixtures/Roboto-Medium.ttf") });
 
+    if (target.result.os.tag == .emscripten) return buildWeb(b, exe_mod, optimize);
+
     const exe = b.addExecutable(.{
         .name = "wgpu-demo",
         .root_module = exe_mod,
@@ -62,4 +64,30 @@ pub fn build(b: *std.Build) void {
 
     const run_step = b.step("run", "Run the WebGPU backend demo");
     run_step.dependOn(&run_cmd.step);
+}
+
+/// Browser build: `zig build -Dtarget=wasm32-emscripten` →
+/// `zig-out/web/wgpu-demo.{html,js,wasm}`. The demo compiles to a static lib
+/// and is linked by the backend hook's `emLinkStep` — the same emcc link a
+/// generated game gets from `post_wire`. emcc comes from a valid `EMSDK`
+/// (upstream/emscripten/emcc + .emscripten), else from the lazy `emsdk`
+/// package, which must be installed first (`emsdk install latest`, as the
+/// generated build.zig asks).
+fn buildWeb(b: *std.Build, exe_mod: *std.Build.Module, optimize: std.builtin.OptimizeMode) void {
+    const hook = @import("labelle_wgpu").hook;
+    exe_mod.link_libc = true;
+    const lib = b.addLibrary(.{
+        .name = "wgpu-demo",
+        .linkage = .static,
+        .root_module = exe_mod,
+    });
+    const link_opt = hook.resolveWasmLinkOpt(b);
+    const emsdk: ?*std.Build.Dependency = if (hook.externalEmsdkValid(b)) null else b.lazyDependency("emsdk", .{}) orelse return;
+    const install = hook.emLinkStep(b, .{
+        .optimize = optimize,
+        .lib_main = lib,
+        .emsdk = emsdk,
+        .link_opt = link_opt,
+    });
+    b.getInstallStep().dependOn(&install.step);
 }

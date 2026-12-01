@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x993952ebf33b101a,
     .name = .labelle_wgpu,
-    .version = "0.6.0",
+    .version = "0.7.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // labelle-core supplies the window/input/render contracts + behavioral
@@ -44,11 +44,23 @@
             .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.7.0.tar.gz",
             .hash = "labelle_audio-0.7.0-QQRmYELHCACiVWPzRkz1YHi_w9PKmMko3J6pHmUMXnzh",
         },
+        // emscripten sysroot for the browser build's C compiles when no valid
+        // EMSDK is set (`emscriptenSysroot` in build.zig). 4.0.23, the emcc the
+        // web binding is laid out against (emdawnwebgpu needs >= 4.0.10); same
+        // url+hash as example/, so the example fetches it once.
+        // Lazy: desktop builds, and web builds with a valid EMSDK, never fetch it.
+        .emsdk = .{
+            .url = "git+https://github.com/emscripten-core/emsdk?ref=4.0.23#c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56",
+            .hash = "N-V-__8AAJFTCgBTi9iKR3HoGnVX41z-5pcivsXlBCusoNTb",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "sdl2_link.zig",
+        "backend.hook.zig",
+        "emsdk_source.zig",
         "backend.manifest.zon",
         "backend.manifest.v2.zon",
         "build_fragments",
