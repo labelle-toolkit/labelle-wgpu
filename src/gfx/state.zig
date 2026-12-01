@@ -94,6 +94,17 @@ pub fn screenToDesign(px: f32, py: f32) Vector2 {
     };
 }
 
+/// Physical framebuffer size, as last passed to `setScreenSize`. labelle-gfx
+/// forwards these (under `@hasDecl`) to `Game.framebufferSize()`; mirrors
+/// labelle-bgfx's `physicalWidth`/`physicalHeight` (#8).
+pub fn physicalWidth() i32 {
+    return screen_w;
+}
+
+pub fn physicalHeight() i32 {
+    return screen_h;
+}
+
 /// Inverse of `screenToDesign`: design-pixel → physical-pixel inside the
 /// fitted canvas. Kept for parity with the bgfx/sokol backends.
 pub fn designToPhysical(pos: Vector2) Vector2 {
