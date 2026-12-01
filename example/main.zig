@@ -16,6 +16,10 @@
 ///   R                  — Reset camera zoom and position
 ///   Escape             — Quit
 ///   Mouse wheel        — Zoom in/out
+///
+/// Screenshot: `LABELLE_SCREENSHOT_PATH=/tmp/shot.png zig build run` captures
+/// frame 30 to that path and exits; add `LABELLE_HEADLESS=1` to keep the
+/// window hidden.
 const std = @import("std");
 const gfx = @import("gfx");
 const window = @import("window");
@@ -567,8 +571,14 @@ fn renderHud() void {
 
 // ── Main ──────────────────────────────────────────────────────────────
 
+/// Frame captured when `LABELLE_SCREENSHOT_PATH` is set.
+const SCREENSHOT_FRAME = 30;
+
 pub fn main() void {
     // --- Initialize window ---
+    if (window.isHeadless()) window.setConfigFlags(.{ .window_hidden = true });
+    const screenshot_path: ?[:0]const u8 = if (std.c.getenv("LABELLE_SCREENSHOT_PATH")) |p| std.mem.span(p) else null;
+    var frame: u32 = 0;
     window.initWindow(SCREEN_W, SCREEN_H, "LaBelle v2 \xe2\x80\x94 WebGPU Backend Demo");
     window.setTargetFPS(60);
     gfx.setScreenSize(SCREEN_W, SCREEN_H);
@@ -608,7 +618,11 @@ pub fn main() void {
         // Screen-space HUD (no camera transform)
         renderHud();
 
+        frame += 1;
+        const capture = screenshot_path != null and frame == SCREENSHOT_FRAME;
+        if (capture) window.takeScreenshot(screenshot_path.?);
         window.endFrame();
+        if (capture) break;
     }
 
     // --- Cleanup ---

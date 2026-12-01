@@ -19,6 +19,8 @@ With labelle-assembler 0.129.0 or newer, `.backend = .wgpu` alone resolves to 0.
 
 Renders with 4x MSAA and vsync (`fifo`). `setVsync(false)` switches to `immediate` or `mailbox` when the surface offers one, and the project's `fps` caps the loop. Gamepads are read through GLFW's gamepad mappings.
 
+`labelle run --screenshot=<path> [--after=<dur>]` writes the frame at exactly `<path>`: PNG, or TGA/BMP when the path ends in `.tga`/`.bmp`. `--headless` hides the window (a display server is still needed), `--uncapped` turns vsync and the `fps` cap off, and `--ticks=N` exits after N frames. The demo in `example/` takes the same `LABELLE_SCREENSHOT_PATH` / `LABELLE_HEADLESS` variables.
+
 ## Layout
 
 - `src/` — the four backend modules: `gfx`, `window`, `input`, `audio`

@@ -59,10 +59,13 @@ pub fn build(b: *std.Build) void {
     audio_mod.addImport("labelle-audio", labelle_audio_mod);
 
     // ── Window backend module ───────────────────────────────────────
+    // `link_libc = true` for libc `getenv`, which reads the `labelle run`
+    // knobs (LABELLE_HEADLESS*, see `isHeadless` in src/window.zig).
     const window_mod = b.addModule("window", .{
         .root_source_file = b.path("src/window.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
     window_mod.addImport("zglfw", zglfw_mod);
     if (wgpu_mod_opt) |m| window_mod.addImport("wgpu", m);
@@ -124,10 +127,22 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    // ── Screenshot encoder tests ────────────────────────────────────
+    // `src/screenshot.zig` (PNG/TGA/BMP from padded BGRA readback rows) is
+    // pure std, so it runs on the host like the ASTC parser.
+    const screenshot_run = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/screenshot.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+
     const test_step = b.step("test", "Run wgpu backend unit tests");
     test_step.dependOn(&b.addRunArtifact(audio_tests).step);
     test_step.dependOn(&b.addRunArtifact(gfx_tests).step);
     test_step.dependOn(&b.addRunArtifact(astc_run).step);
+    test_step.dependOn(&b.addRunArtifact(screenshot_run).step);
 
     // ── Input tests (gamepad mapping + edge detection) ──────────────
     // The tests build GLFW state structs by hand and never call into GLFW, but

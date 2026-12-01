@@ -8,9 +8,27 @@ const target_fps: u32 = {{fps}};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
+    // `labelle run --headless` (and `--uncapped`/`--ticks`, which imply it):
+    // create the GLFW window hidden. wgpu still renders into its surface, so
+    // `--screenshot` works, but a display server is still needed. Gated so the
+    // template builds against wgpu backends predating these helpers.
+    if (comptime @hasDecl(window, "isHeadless")) {
+        if (window.isHeadless()) window.setConfigFlags(.{ .window_hidden = true });
+    }
 {{hidden_setup}}    window.initWindow(screen_w, screen_h, screen_title);
     defer window.closeWindow();
     window.setTargetFPS(target_fps);
+
+    // `--uncapped`: drop vsync and the `fps` cap so the loop runs flat-out.
+    // `--ticks=N`: exit the loop after N frames (0 = run until closed).
+    const headless_max_ticks: u64 = if (comptime @hasDecl(window, "headlessTicks")) window.headlessTicks() else 0;
+    if (comptime @hasDecl(window, "isUncapped")) {
+        if (window.isUncapped()) {
+            window.setVsync(false);
+            window.setTargetFPS(0);
+        }
+    }
+    var headless_tick_count: u64 = 0;
 
 {{hooks_init_block}}
     var g = AssembledGame.init(allocator);
@@ -21,6 +39,12 @@ const target_fps: u32 = {{fps}};
     g.setScreenHeight(@as(f32, @floatFromInt(screen_h)));
 
 {{preview_setup}}{{setup_code}}
+    // Screenshot request (labelle-cli#227): `LABELLE_SCREENSHOT_PATH` /
+    // `LABELLE_SCREENSHOT_AFTER_SEC`, read once. null on a normal run, so the
+    // per-frame check is a null test. `after_sec` counts from loop entry.
+    var screenshot_req: ?engine.ScreenshotRequest = if (comptime @hasDecl(engine, "requestedScreenshot")) engine.requestedScreenshot() else null;
+    const loop_start_ns: i128 = if (comptime @hasDecl(engine, "requestedScreenshot")) engine.nowNs() else 0;
+
     while (!window.shouldQuit()) {
         const dt: f32 = 0.016;
         // Apply a pending fullscreen/windowed switch requested via
@@ -44,6 +68,29 @@ const target_fps: u32 = {{fps}};
         g.render();
         g.renderGizmos();
 {{gui_draw_code}}        window.drawText(screen_title, 10, 10, 20, 80, 80, 80, 255);
+
+        // Screenshot: once the delay has elapsed, ask for THIS frame before
+        // `endFrame`, which reads it back and writes the file synchronously.
+        // One-shot; the loop keeps running (`--ticks` / `--timeout` end it).
+        if (comptime @hasDecl(window, "takeScreenshot")) {
+            if (screenshot_req) |req| {
+                const elapsed_sec: f32 = @as(f32, @floatFromInt(engine.nowNs() - loop_start_ns)) / 1_000_000_000.0;
+                if (elapsed_sec >= req.after_sec) {
+                    window.takeScreenshot(req.path);
+                    screenshot_req = null;
+                }
+            }
+        }
+
         window.endFrame();
+
+        // `--ticks=N`: exit after N rendered frames, but not while a
+        // screenshot is still due (`--after` not elapsed) or requested but not
+        // yet written (a frame with no swapchain texture keeps the request).
+        if (headless_max_ticks != 0) {
+            headless_tick_count += 1;
+            const shot_in_flight = if (comptime @hasDecl(window, "screenshotPending")) window.screenshotPending() else false;
+            if (headless_tick_count >= headless_max_ticks and screenshot_req == null and !shot_in_flight) break;
+        }
     }
 }

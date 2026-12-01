@@ -21,6 +21,7 @@ const glfw = @import("zglfw");
 const wgpu = @import("wgpu");
 const gfx = @import("gfx");
 const input = @import("input");
+const screenshot = @import("screenshot.zig");
 
 pub const ConfigFlags = struct {
     window_hidden: bool = false,
@@ -1016,13 +1017,16 @@ fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
     defer encoder.release();
 
     // Draw into the 4x target and resolve into the swapchain texture. The
-    // multisampled samples are not needed after the resolve, so discard them.
+    // multisampled samples are not needed after the resolve, so discard them —
+    // except on a screenshot frame, where `encodeCapture` resolves them a
+    // second time into a copyable texture.
     const msaa = msaa_view orelse return;
+    const capturing = has_pending_screenshot;
     const color_attachment = wgpu.ColorAttachment{
         .view = msaa,
         .resolve_target = view,
         .load_op = .clear,
-        .store_op = .discard,
+        .store_op = if (capturing) .store else .discard,
         .clear_value = clear_color,
     };
     const pass = encoder.beginRenderPass(&wgpu.RenderPassDescriptor{
@@ -1079,9 +1083,225 @@ fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
     pass.end();
     pass.release();
 
+    var capture: ?Capture = null;
+    if (capturing) {
+        has_pending_screenshot = false;
+        capture = encodeCapture(encoder, msaa);
+    }
+    defer if (capture) |c| c.release();
+
     const command = encoder.finish(null) orelse return;
     defer command.release();
     queue.?.submit(&[_]*const wgpu.CommandBuffer{command});
+
+    if (capture) |c| writeCapture(c, std.mem.sliceTo(&pending_screenshot_buf, 0));
+}
+
+// ── Screenshots (labelle-cli#227) ─────────────────────────────────────────
+// `takeScreenshot` only records the path; the next `endFrame` reads that
+// frame back. The swapchain texture is not created with `copy_src` (and a
+// surface need not support it), so the capture resolves the 4x MSAA target a
+// second time into an offscreen `copy_src` texture, copies that into a
+// MAP_READ buffer, and waits for the map right after the submit. The wait
+// stalls that one frame; every other frame is untouched.
+
+/// Path of the pending capture. Copied (not borrowed) so a caller may pass a
+/// temporary string.
+var pending_screenshot_buf: [1024:0]u8 = @splat(0);
+var has_pending_screenshot: bool = false;
+
+/// wgpu's required `bytes_per_row` alignment for texture↔buffer copies.
+const copy_row_alignment: u32 = 256;
+
+const Capture = struct {
+    texture: *wgpu.Texture,
+    view: *wgpu.TextureView,
+    buffer: *wgpu.Buffer,
+    width: u32,
+    height: u32,
+    stride: u32,
+
+    fn release(self: Capture) void {
+        self.buffer.release();
+        self.view.release();
+        self.texture.release();
+    }
+};
+
+/// Record the capture into `encoder`: resolve `msaa` (stored by the main
+/// pass) into a fresh single-sample texture, then copy it into a padded
+/// MAP_READ buffer. Returns null (and logs) if a GPU object can't be made.
+fn encodeCapture(encoder: *wgpu.CommandEncoder, msaa: *wgpu.TextureView) ?Capture {
+    const dev = device orelse return null;
+    const w: u32 = @intCast(screen_w);
+    const h: u32 = @intCast(screen_h);
+    const stride = std.mem.alignForward(u32, w * 4, copy_row_alignment);
+
+    const tex = dev.createTexture(&wgpu.TextureDescriptor{
+        .usage = wgpu.TextureUsages.render_attachment | wgpu.TextureUsages.copy_src,
+        .size = .{ .width = w, .height = h, .depth_or_array_layers = 1 },
+        .format = .bgra8_unorm,
+    }) orelse {
+        log.err("screenshot: capture texture creation failed", .{});
+        return null;
+    };
+    const view = tex.createView(null) orelse {
+        tex.release();
+        log.err("screenshot: capture view creation failed", .{});
+        return null;
+    };
+    const buffer = dev.createBuffer(&wgpu.BufferDescriptor{
+        .size = @as(u64, stride) * h,
+        .usage = wgpu.BufferUsages.map_read | wgpu.BufferUsages.copy_dst,
+    }) orelse {
+        view.release();
+        tex.release();
+        log.err("screenshot: readback buffer creation failed", .{});
+        return null;
+    };
+
+    // A draw-less pass whose only effect is the end-of-pass resolve.
+    const resolve = wgpu.ColorAttachment{
+        .view = msaa,
+        .resolve_target = view,
+        .load_op = .load,
+        .store_op = .discard,
+    };
+    if (encoder.beginRenderPass(&wgpu.RenderPassDescriptor{
+        .color_attachment_count = 1,
+        .color_attachments = &[_]wgpu.ColorAttachment{resolve},
+    })) |pass| {
+        pass.end();
+        pass.release();
+    }
+    encoder.copyTextureToBuffer(
+        &wgpu.TexelCopyTextureInfo{ .texture = tex, .origin = .{} },
+        &wgpu.TexelCopyBufferInfo{
+            .layout = .{ .bytes_per_row = stride, .rows_per_image = h },
+            .buffer = buffer,
+        },
+        &wgpu.Extent3D{ .width = w, .height = h, .depth_or_array_layers = 1 },
+    );
+    return .{ .texture = tex, .view = view, .buffer = buffer, .width = w, .height = h, .stride = stride };
+}
+
+const MapResult = struct {
+    done: bool = false,
+    status: wgpu.MapAsyncStatus = .unknown,
+};
+
+fn onCaptureMapped(status: wgpu.MapAsyncStatus, message: wgpu.StringView, userdata1: ?*anyopaque, userdata2: ?*anyopaque) callconv(.c) void {
+    _ = message;
+    _ = userdata2;
+    const result: *MapResult = @ptrCast(@alignCast(userdata1.?));
+    result.status = status;
+    result.done = true;
+}
+
+/// Map the submitted capture buffer, encode it and write `path`.
+fn writeCapture(c: Capture, path: []const u8) void {
+    const dev = device orelse return;
+    const size: usize = @as(usize, c.stride) * c.height;
+    var result: MapResult = .{};
+    _ = c.buffer.mapAsync(wgpu.MapModes.read, 0, size, .{
+        .callback = onCaptureMapped,
+        .userdata1 = &result,
+    });
+    // `poll(wait = true)` blocks until the queue is idle and fires the map
+    // callback. Bounded, so a lost device can't hang the game here.
+    var tries: u32 = 0;
+    while (!result.done and tries < 100) : (tries += 1) _ = dev.poll(true, null);
+    if (!result.done or result.status != .success) {
+        log.err("screenshot: readback map failed ({s}); {s} not written", .{ @tagName(result.status), path });
+        return;
+    }
+    defer c.buffer.unmap();
+    const mapped = c.buffer.getConstMappedRange(0, size) orelse {
+        log.err("screenshot: readback buffer has no mapped range; {s} not written", .{path});
+        return;
+    };
+    const bytes: [*]const u8 = @ptrCast(mapped);
+
+    const gpa = std.heap.page_allocator;
+    const encoded = screenshot.encode(gpa, .{
+        .width = c.width,
+        .height = c.height,
+        .stride = c.stride,
+        .data = bytes[0..size],
+    }, screenshot.formatForPath(path)) catch |err| {
+        log.err("screenshot: encoding {s} failed: {s}", .{ path, @errorName(err) });
+        return;
+    };
+    defer gpa.free(encoded);
+
+    if (io_threaded == null) io_threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
+    const io = io_threaded.?.io();
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = encoded }) catch |err| {
+        log.err("screenshot: writing {s} failed: {s}", .{ path, @errorName(err) });
+        return;
+    };
+    log.info("screenshot: wrote {s} ({d}x{d})", .{ path, c.width, c.height });
+}
+
+/// Capture the next presented frame to `path` (labelle-cli#227), the same
+/// decl labelle-bgfx / labelle-raylib expose and the desktop template probes.
+///
+/// Call it after drawing and before `endFrame`; that `endFrame` reads the
+/// frame back and writes the file synchronously, so it exists once
+/// `endFrame` returns. The format follows the extension (`.tga`, `.bmp`,
+/// otherwise PNG) and the file is written at exactly `path`. A frame with no
+/// swapchain texture (minimised window) keeps the request for the next one.
+pub fn takeScreenshot(path: [:0]const u8) void {
+    if (path.len >= pending_screenshot_buf.len) {
+        log.err("screenshot path too long (max {d} bytes): {s}", .{ pending_screenshot_buf.len - 1, path });
+        return;
+    }
+    @memcpy(pending_screenshot_buf[0 .. path.len + 1], path[0 .. path.len + 1]);
+    has_pending_screenshot = true;
+}
+
+/// True while a `takeScreenshot` request has not been read back yet (a frame
+/// with no swapchain texture keeps it). The template holds a `--ticks` exit
+/// open on this so the run doesn't end before the file is written.
+pub fn screenshotPending() bool {
+    return has_pending_screenshot;
+}
+
+// ── `labelle run` automation knobs (assembler#361) ───────────────────────
+// labelle-cli turns `--headless` / `--uncapped` / `--ticks=N` into the env
+// vars below (`--uncapped` and `--ticks` imply `--headless`). Same decls and
+// semantics as labelle-bgfx, which the desktop template probes. wgpu needs a
+// native surface, so "headless" is an invisible GLFW window (bgfx's fallback
+// path), not a windowless run: it still needs a display server.
+
+fn envValue(name: [*:0]const u8) ?[]const u8 {
+    const raw = std.c.getenv(name) orelse return null;
+    return std.mem.span(raw);
+}
+
+fn envTruthy(name: [*:0]const u8) bool {
+    const v = envValue(name) orelse return false;
+    return v.len > 0;
+}
+
+/// True when `labelle run --headless` (or `--uncapped`/`--ticks`) was passed.
+/// The template then creates the window hidden via `setConfigFlags`.
+pub fn isHeadless() bool {
+    return envTruthy("LABELLE_HEADLESS");
+}
+
+/// True when `--uncapped` was passed (only honoured under `--headless`). The
+/// template turns vsync off; the project `fps` cap is dropped too.
+pub fn isUncapped() bool {
+    return isHeadless() and envTruthy("LABELLE_HEADLESS_UNCAPPED");
+}
+
+/// Frames after which the template exits the loop, or 0 to run until closed.
+/// From `LABELLE_HEADLESS_TICKS`; a malformed value degrades to 0.
+pub fn headlessTicks() u64 {
+    if (!isHeadless()) return 0;
+    const raw = envValue("LABELLE_HEADLESS_TICKS") orelse return 0;
+    return std.fmt.parseInt(u64, raw, 10) catch 0;
 }
 
 /// Draw the quads in `[quad_start, quad_start+quad_count)` of an
