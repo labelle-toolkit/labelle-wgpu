@@ -10,13 +10,13 @@ const glfw = @import("zglfw");
 const MAX_KEYS = 512;
 const MAX_MOUSE_BUTTONS = 8;
 
-var keys_down: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
-var keys_pressed: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
-var keys_released: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
+var keys_down: [MAX_KEYS]bool = @splat(false);
+var keys_pressed: [MAX_KEYS]bool = @splat(false);
+var keys_released: [MAX_KEYS]bool = @splat(false);
 
-var mouse_down: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-var mouse_pressed: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-var mouse_released: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
+var mouse_down: [MAX_MOUSE_BUTTONS]bool = @splat(false);
+var mouse_pressed: [MAX_MOUSE_BUTTONS]bool = @splat(false);
+var mouse_released: [MAX_MOUSE_BUTTONS]bool = @splat(false);
 
 var mouse_x: f32 = 0;
 var mouse_y: f32 = 0;
@@ -36,10 +36,10 @@ fn scrollCallback(_: *glfw.Window, _: f64, yoffset: f64) callconv(.c) void {
 
 /// Call at the start of each frame to reset per-frame state and poll GLFW.
 pub fn newFrame() void {
-    keys_pressed = [_]bool{false} ** MAX_KEYS;
-    keys_released = [_]bool{false} ** MAX_KEYS;
-    mouse_pressed = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-    mouse_released = [_]bool{false} ** MAX_MOUSE_BUTTONS;
+    keys_pressed = @splat(false);
+    keys_released = @splat(false);
+    mouse_pressed = @splat(false);
+    mouse_released = @splat(false);
     mouse_wheel = 0;
 
     glfw.pollEvents();
@@ -68,7 +68,7 @@ pub fn newFrame() void {
         // `isMouseButtonPressed`/`Released` read. Without this they were always
         // false; only live-poll `isMouseButtonDown` worked. Mirrors bgfx.
         for (0..MAX_MOUSE_BUTTONS) |b| {
-            const cur = win.getMouseButton(@enumFromInt(b)) == .press;
+            const cur = win.getMouseButton(@fromBackingInt(@intCast(b))) == .press;
             if (cur and !mouse_down[b]) mouse_pressed[b] = true;
             if (!cur and mouse_down[b]) mouse_released[b] = true;
             mouse_down[b] = cur;
@@ -80,7 +80,7 @@ pub fn newFrame() void {
 
 pub fn isKeyDown(key: u32) bool {
     if (glfw_window) |win| {
-        return win.getKey(@enumFromInt(key)) == .press;
+        return win.getKey(@fromBackingInt(@intCast(key))) == .press;
     }
     return false;
 }
@@ -105,7 +105,7 @@ pub fn getMouseY() f32 {
 
 pub fn isMouseButtonDown(button: u32) bool {
     if (glfw_window) |win| {
-        return win.getMouseButton(@enumFromInt(button)) == .press;
+        return win.getMouseButton(@fromBackingInt(@intCast(button))) == .press;
     }
     return false;
 }
@@ -146,7 +146,7 @@ pub fn getTouchId(index: u32) u64 {
 // ── Gamepad ───────────────────────────────────────────────
 
 pub fn isGamepadAvailable(gamepad: u32) bool {
-    return glfw.joystickPresent(@enumFromInt(gamepad));
+    return glfw.joystickPresent(@fromBackingInt(@intCast(gamepad)));
 }
 
 pub fn isGamepadButtonDown(gamepad: u32, button: u32) bool {

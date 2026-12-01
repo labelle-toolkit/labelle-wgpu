@@ -34,7 +34,7 @@ const font_data = initFontData();
 fn initFontData() [95][8]u8 {
     // Minimal embedded bitmap font (subset — uppercase letters, digits, punctuation).
     // Unset glyphs render as hollow rectangles.
-    var data: [95][8]u8 = [_][8]u8{.{ 0, 0, 0, 0, 0, 0, 0, 0 }} ** 95;
+    var data: [95][8]u8 = @splat(@splat(0));
 
     // Space (0x20) — blank
     // '!' (0x21)

@@ -1,7 +1,6 @@
 /// Pure-data value types, color constants, and vertex formats for the
 /// WebGPU gfx backend. State-free and side-effect-free, so every other
 /// gfx submodule can import it without creating cycles.
-
 pub const Texture = struct {
     id: u32,
     width: i32,

@@ -153,7 +153,7 @@ const GpuTexture = struct {
     view: *wgpu.TextureView,
     bind_group: *wgpu.BindGroup,
 };
-var gpu_textures: [MAX_GPU_TEXTURES]?GpuTexture = [_]?GpuTexture{null} ** MAX_GPU_TEXTURES;
+var gpu_textures: [MAX_GPU_TEXTURES]?GpuTexture = @splat(null);
 
 extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winapi) ?*anyopaque;
 
@@ -456,7 +456,7 @@ fn initSpritePipeline() void {
         .{
             .binding = 2,
             .visibility = wgpu.ShaderStages.fragment,
-            .sampler = .{ .@"type" = .filtering },
+            .sampler = .{ .type = .filtering },
         },
     };
     sprite_bind_group_layout = dev.createBindGroupLayout(&wgpu.BindGroupLayoutDescriptor{
