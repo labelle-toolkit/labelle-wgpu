@@ -129,6 +129,20 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(gfx_tests).step);
     test_step.dependOn(&b.addRunArtifact(astc_run).step);
 
+    // ── Input tests (gamepad mapping + edge detection) ──────────────
+    // The tests build GLFW state structs by hand and never call into GLFW, but
+    // the module imports zglfw, so link its artifact. Run them for the native
+    // target; keep the compile proof when cross-compiling.
+    const input_tests = b.addTest(.{ .root_module = input_mod });
+    input_tests.root_module.linkLibrary(glfw_artifact);
+    const native_input = target.result.os.tag == host_target.result.os.tag and
+        target.result.cpu.arch == host_target.result.cpu.arch;
+    if (native_input) {
+        test_step.dependOn(&b.addRunArtifact(input_tests).step);
+    } else {
+        test_step.dependOn(&input_tests.step);
+    }
+
     // ── Compile-check window.zig ────────────────────────────────────
     // window.zig owns the GLFW window lifecycle + the fullscreen toggle
     // (GLFW setMonitor → wgpu surface reconfigure). It references
