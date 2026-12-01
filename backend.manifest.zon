@@ -41,6 +41,10 @@
     //   - `.gamepad_polling` — `input.zig` reads GLFW gamepad state (buttons,
     //     axes, rising edges) in the canonical numbering labelle-bgfx uses.
     //     Controllers GLFW has no SDL mapping for read as released / 0.
+    //   - `.screenshots`      — `window.zig` `takeScreenshot` reads the frame
+    //     back (MSAA resolve into a copyable texture → MAP_READ buffer) and
+    //     writes PNG (TGA/BMP for those extensions) at exactly the requested
+    //     path. The desktop template drives it from `--screenshot`/`--after`.
     //
     // NOT declared (the code does not implement these yet):
     //   - `.fonts`            — the `.fonts` capability denotes the font-atlas
@@ -49,7 +53,6 @@
     //                           only an embedded 8x8 bitmap `drawText` — not a
     //                           loadable atlas — so a font-RESOURCE project must
     //                           reject wgpu (codex, PR #2).
-    //   - `.screenshots`      — no takeScreenshot / framebuffer readback path.
     //   - `.raw_gui_adapter`  — no in-backend imgui adapter.
     //   - `.audio_ogg`        — the audio adapter only wires the mixer's WAV
     //                           path (`loadSound`/`loadMusic`); it has no
@@ -58,11 +61,15 @@
     //   - `.surface_loss`     — the surface reconfigure in window.zig handles
     //                           desktop DPI/resize/fullscreen, NOT the mobile GPU
     //                           surface destroy/recreate lifecycle.
-    //   - `.headless`         — wgpu always creates a GLFW window.
+    //   - `.headless`         — "runs with no window surface". `--headless`
+    //                           only hides the GLFW window (like bgfx's
+    //                           fallback path, and bgfx doesn't declare it
+    //                           either); a display server is still required.
     //   - `.wasm` / `.android` / `.ios` — wgpu is desktop-only (the CLI rejects
     //                           wgpu+wasm); it has no mobile/web target.
     .capabilities = .{
         .compressed_textures,
         .gamepad_polling,
+        .screenshots,
     },
 }
