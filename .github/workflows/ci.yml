@@ -32,10 +32,6 @@ jobs:
       # `.gamepad = .none`: no SDL, gamepads through GLFW.
       - name: Build + test (gamepad via GLFW)
         run: zig build test -Dgamepad_enabled=false
-      # Compile proof for Windows, SDL path included (test objects only, so
-      # no Windows SDL2 is needed).
-      - name: Cross-compile tests (x86_64-windows-gnu)
-        run: zig build test -Dtarget=x86_64-windows-gnu
 
   build-test-macos:
     name: build + test and Metal examples (macos-latest)
@@ -65,6 +61,13 @@ jobs:
       - name: Build + test
         working-directory: labelle-wgpu
         run: zig build test
+      # Compile proof for Windows, SDL path included (test objects only, so
+      # no Windows SDL2 is needed). Runs here rather than on Linux because
+      # wgpu_native_zig names `OleAut32`/`Ole32` in mixed case, which only
+      # resolves against Zig's MinGW libs on a case-insensitive filesystem.
+      - name: Cross-compile tests (x86_64-windows-gnu)
+        working-directory: labelle-wgpu
+        run: zig build test -Dtarget=x86_64-windows-gnu
       # Real Apple render path: links Metal/QuartzCore/Foundation + compiles the
       # CAMetalLayer surface in window.zig.
       - name: Build the demo
