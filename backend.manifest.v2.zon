@@ -21,20 +21,25 @@
     //     embedded static lib references these Apple frameworks; upstream links
     //     them per-Compile, so the consuming exe must link them or the macOS link
     //     fails with undefined Metal/Foundation symbols (v1 link.txt).
-    //   - NO dep_options: the wgpu backend-dep takes no gamepad/gui toggles, and
-    //     wgpu pulls no shared gamepad sub-package (no core-diamond override).
+    //   - Desktop `dep_options` forward the gamepad toggles (`gamepad_enabled`,
+    //     `gamepad_hidapi`, same names as bgfx). With `.gamepad = .auto` the
+    //     `input` module pulls the shared `sdl_gamepad` sub-package, which
+    //     imports `labelle_core` (UNDERSCORE key); the generic
+    //     `unifyCoreDiamond` walk rooted at `backend_input` overrides it with
+    //     the app's core, so no per-backend override site is needed.
     .manifest_version = 2,
     .dir_name = "wgpu",
     .dep_name = "labelle_wgpu",
     .id = "labelle.wgpu",
 
     // Same set as the v1 manifest (see its comments): GPU-native ASTC
-    // decode/upload (#341), GLFW gamepad polling, frame readback for
-    // `takeScreenshot`, OGG/MP3 audio through the `decodeAudio`/`uploadSound`
-    // loader seam (labelle-audio-decode), and the TTF font-atlas loader seam
-    // (decodeFont / uploadFontAtlas / FontAtlas + drawTextWithFont). A non-empty
-    // set opts into resolve-time capability enforcement; v2 must not drop
-    // capability negotiation.
+    // decode/upload (#341), gamepad polling (shared SDL source by default,
+    // GLFW with `.gamepad = .none`), frame readback for `takeScreenshot`,
+    // OGG/MP3 audio through the `decodeAudio`/`uploadSound` loader seam
+    // (labelle-audio-decode), and the TTF font-atlas loader seam (decodeFont /
+    // uploadFontAtlas / FontAtlas + drawTextWithFont). A non-empty set opts into
+    // resolve-time capability enforcement; v2 must not drop capability
+    // negotiation.
     .capabilities = .{ .compressed_textures, .gamepad_polling, .screenshots, .audio_ogg, .fonts },
 
     // root_alias defaults to `backend_<name>`, so the generated root imports
@@ -46,7 +51,8 @@
         .{ .name = "window", .source = "src/window.zig" },
     },
 
-    // No dep_options: unlike bgfx, the wgpu fragments take no gamepad/gui toggles.
+    // No BASE dep_options: wgpu has no gui toggle (no in-backend imgui adapter).
+    // The gamepad toggles are a desktop per-platform list below, as on bgfx.
 
     .frameworks = .{
         // Apple frameworks wgpu-native references on Darwin — replaces the v1
@@ -64,6 +70,14 @@
             .target = .native,
             // The glfw windowing static lib (v1 backend_dep.txt `.artifact("glfw")`).
             .artifacts = .{.{ .name = "glfw" }},
+            // Desktop gamepad source (same option names/values as bgfx):
+            // `gamepad_enabled` = `.gamepad` resolves to `.auto` (the default
+            // for wgpu) → wire the shared SDL source and link SDL2; false →
+            // GLFW gamepads, no SDL. `gamepad_hidapi` = `cfg.gamepad_hidapi`.
+            .dep_options = .{
+                .{ .name = "gamepad_enabled", .value = .gamepad_enabled },
+                .{ .name = "gamepad_hidapi", .value = .gamepad_hidapi },
+            },
             .package = .binary,
         },
         // No android/ios/wasm — wgpu is desktop-only.

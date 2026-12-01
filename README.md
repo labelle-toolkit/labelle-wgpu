@@ -17,7 +17,15 @@ Requires Zig 0.17.1 (labelle CLI 5.0.0 or newer, engine 5.x). The Zig 0.16 line 
 
 With labelle-assembler 0.129.0 or newer, `.backend = .wgpu` alone resolves to 0.4.0; the `.backend_package` line pins 0.5.0.
 
-Renders with 4x MSAA and vsync (`fifo`). `setVsync(false)` switches to `immediate` or `mailbox` when the surface offers one, and the project's `fps` caps the loop. Gamepads are read through GLFW's gamepad mappings.
+Renders with 4x MSAA and vsync (`fifo`). `setVsync(false)` switches to `immediate` or `mailbox` when the surface offers one, and the project's `fps` caps the loop.
+
+## Gamepads
+
+By default (`.gamepad = .auto`, the default for wgpu) gamepads come from the shared windowless-SDL source ([labelle-sdl-gamepad](https://github.com/labelle-toolkit/labelle-sdl-gamepad)), the same one labelle-bgfx uses, so the build links SDL2: install it with `brew install sdl2` on macOS or `libsdl2-dev` on Debian/Ubuntu; on Windows point `LABELLE_SDL2_LIB` at the directory holding `SDL2.dll`. `.gamepad_hidapi = true` also turns on SDL's raw-HID drivers (Switch-mode Nintendo and 8BitDo pads), at the cost of a few seconds' stall when such a pad connects on some platforms.
+
+With `.gamepad = .none` no SDL is linked and gamepads are read through GLFW's gamepad mappings; a controller GLFW cannot map (for example a Switch Pro controller in Switch mode) then reads as released.
+
+Building the package directly, the same switches are `-Dgamepad_enabled=false` and `-Dgamepad_hidapi=true`.
 
 `labelle run --screenshot=<path> [--after=<dur>]` writes the frame at exactly `<path>`: PNG, or TGA/BMP when the path ends in `.tga`/`.bmp`. `--headless` hides the window (a display server is still needed), `--uncapped` turns vsync and the `fps` cap off, and `--ticks=N` exits after N frames. The demo in `example/` takes the same `LABELLE_SCREENSHOT_PATH` / `LABELLE_HEADLESS` variables.
 
@@ -35,4 +43,4 @@ zig build test          # host-target unit tests (WAV parser + module compile)
 cd example && zig build  # the demo (macOS: links Metal/QuartzCore/Foundation)
 ```
 
-On Linux, build with the GLFW dependencies listed in [CI](.github/workflows/ci.yml). Run `zig build run` from `example/` in an X11 or Wayland session with a Vulkan driver available.
+On Linux, build with the GLFW and SDL2 dependencies listed in [CI](.github/workflows/ci.yml). Run `zig build run` from `example/` in an X11 or Wayland session with a Vulkan driver available.
