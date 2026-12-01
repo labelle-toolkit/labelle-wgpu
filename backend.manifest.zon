@@ -30,9 +30,8 @@
     .id = "labelle.wgpu",
 
     // Declared capabilities (#453) — what wgpu ACTUALLY implements TODAY. wgpu
-    // is a young DESKTOP-ONLY backend (text is still a polish TODO
-    // per assembler#287), so this set is deliberately minimal — declaring only
-    // what the code genuinely does, never aspirational features.
+    // is a young DESKTOP-ONLY backend, so this set is deliberately minimal —
+    // declaring only what the code genuinely does, never aspirational features.
     //
     //   - `.compressed_textures` — `gfx/texture.zig` decodes the ASTC container
     //     (`isCompressed`) and uploads it GPU-native (`uploadCompressed` /
@@ -51,14 +50,17 @@
     //     dr_mp3, WAV), resampled to the 48 kHz mixer rate; the legacy
     //     `loadSound`/`loadMusic` also decode .ogg/.mp3 by extension. Output
     //     goes to a miniaudio playback device (CoreAudio / WASAPI / ALSA-Pulse).
+    //   - `.fonts` — the font-atlas LOADER seam, in `gfx/font_ttf.zig`:
+    //     `decodeFont` bakes a TTF/OTF with the vendored stb_truetype
+    //     (`src/c/`), `uploadFontAtlas` registers the coverage atlas as an
+    //     RGBA8 texture slot sampled bilinearly, `unloadFontAtlas` frees it,
+    //     plus `FontAtlas`/`DecodedFont`/`FontBakeParams` and the glyph types.
+    //     `registerCatalogFont`/`unregisterCatalogFont` map the assembler
+    //     adapter's FontId to the atlas, and `drawTextWithFont` (core#75)
+    //     draws with it as sprite quads; a null/unknown handle falls back to
+    //     the embedded 8x8 `drawText` face.
     //
     // NOT declared (the code does not implement these yet):
-    //   - `.fonts`            — the `.fonts` capability denotes the font-atlas
-    //                           LOADER seam (decodeFont / uploadFontAtlas /
-    //                           FontAtlas), which wgpu does NOT implement. It has
-    //                           only an embedded 8x8 bitmap `drawText` — not a
-    //                           loadable atlas — so a font-RESOURCE project must
-    //                           reject wgpu (codex, PR #2).
     //   - `.raw_gui_adapter`  — no in-backend imgui adapter.
     //   - `.surface_loss`     — the surface reconfigure in window.zig handles
     //                           desktop DPI/resize/fullscreen, NOT the mobile GPU
@@ -74,5 +76,6 @@
         .gamepad_polling,
         .screenshots,
         .audio_ogg,
+        .fonts,
     },
 }
