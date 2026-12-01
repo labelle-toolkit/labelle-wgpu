@@ -264,7 +264,7 @@ fn update() void {
     camera.target.y = lerp(camera.target.y, target_y, CAMERA_LERP);
 
     // Mouse wheel zoom
-    const wheel = input.getMouseWheelMove();
+    const wheel = takeWheel();
     if (wheel != 0) {
         camera.zoom += wheel * ZOOM_SPEED;
         camera.zoom = std.math.clamp(camera.zoom, MIN_ZOOM, MAX_ZOOM);
@@ -608,10 +608,20 @@ fn renderHud() void {
 /// the 60 FPS cap desktop gets from `setTargetFPS`, so step the 60 Hz
 /// simulation from measured time (at most 4 steps after a stall).
 var sim_accum: f64 = 0;
+/// Wheel movement latched by frames that ran no simulation step, so it
+/// reaches the next `update()` instead of being replaced by the next poll.
+var wheel_carry: f32 = 0;
+
+fn takeWheel() f32 {
+    if (!is_web) return input.getMouseWheelMove();
+    defer wheel_carry = 0;
+    return wheel_carry;
+}
 
 fn frame() callconv(.c) void {
     // --- Update ---
     if (is_web) {
+        wheel_carry += input.getMouseWheelMove();
         sim_accum = @min(sim_accum + window.frameDuration(), 4 * DT);
         while (sim_accum >= DT) : (sim_accum -= DT) update();
     } else {
