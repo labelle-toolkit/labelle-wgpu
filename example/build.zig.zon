@@ -7,11 +7,13 @@
         .labelle_wgpu = .{
             .path = "..",
         },
-        // emcc for the browser build when no valid EMSDK is set (same pin as
-        // labelle-bgfx/raylib/sokol). Lazy: desktop builds never fetch it.
+        // emcc for the browser build when no valid EMSDK is set. Pinned to
+        // 4.0.23 (its `latest` alias is 4.0.23): emdawnwebgpu needs emcc
+        // >= 4.0.10, so the 4.0.9 pin bgfx/raylib/sokol share would install a
+        // toolchain that cannot link. Lazy: desktop builds never fetch it.
         .emsdk = .{
-            .url = "git+https://github.com/emscripten-core/emsdk?ref=4.0.9#3bcf1dcd01f040f370e10fe673a092d9ed79ebb5",
-            .hash = "N-V-__8AAJl1DwBezhYo_VE6f53mPVm00R-Fk28NPW7P14EQ",
+            .url = "git+https://github.com/emscripten-core/emsdk?ref=4.0.23#c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56",
+            .hash = "N-V-__8AAJFTCgBTi9iKR3HoGnVX41z-5pcivsXlBCusoNTb",
             .lazy = true,
         },
     },

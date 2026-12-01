@@ -155,7 +155,9 @@ pub fn initWebInput(canvas_selector: [:0]const u8) void {
     const c = canvas.ptr;
     _ = emscripten_set_mousemove_callback_on_thread(c, null, true, onMouseMove, calling_thread);
     _ = emscripten_set_mousedown_callback_on_thread(c, null, true, onMouseDown, calling_thread);
-    _ = emscripten_set_mouseup_callback_on_thread(c, null, true, onMouseUp, calling_thread);
+    // Releases on the WINDOW: a press on the canvas released after dragging
+    // off it must still end, or the button would stay held.
+    _ = emscripten_set_mouseup_callback_on_thread(window_target, null, true, onMouseUp, calling_thread);
     _ = emscripten_set_wheel_callback_on_thread(c, null, true, onWheel, calling_thread);
     _ = emscripten_set_touchstart_callback_on_thread(c, null, true, onTouch, calling_thread);
     _ = emscripten_set_touchmove_callback_on_thread(c, null, true, onTouch, calling_thread);
@@ -241,10 +243,12 @@ fn onMouseDown(_: c_int, e: *const MouseEvent, _: ?*anyopaque) callconv(.c) bool
     return true;
 }
 
+/// Window-level, so the event position is not canvas-relative: keep the last
+/// canvas position (from mousemove/mousedown) and only release the button.
+/// Returns false so page controls outside the canvas keep their clicks.
 fn onMouseUp(_: c_int, e: *const MouseEvent, _: ?*anyopaque) callconv(.c) bool {
-    setMousePos(e);
     if (domToGlfwButton(e.button)) |b| releaseButton(b);
-    return true;
+    return false;
 }
 
 fn onWheel(_: c_int, e: *const WheelEvent, _: ?*anyopaque) callconv(.c) bool {

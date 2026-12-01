@@ -522,7 +522,22 @@ fn finishGpuInit(adapter: *wgpu.Adapter) void {
 // loop, once the main loop is already ticking. Until `finishGpuInit` sets
 // `gpu_ready`, `endFrame` drops each frame's draw list.
 
+/// Bumped by every web `initWindow` and `closeWindow`. The adapter/device
+/// callbacks carry the value current when they were requested and drop their
+/// result if it changed meanwhile, so a request still pending at close can't
+/// bring GPU state back after `closeWindow` released it.
+var web_init_generation: usize = 0;
+
+fn webGenerationToken() ?*anyopaque {
+    return @ptrFromInt(web_init_generation);
+}
+
+fn webGenerationCurrent(token: ?*anyopaque) bool {
+    return @intFromPtr(token) == web_init_generation;
+}
+
 fn initGpuWeb() void {
+    web_init_generation +%= 1;
     instance = wgpu.Instance.create(null) orelse {
         log.warn("WebGPU instance creation failed; rendering disabled", .{});
         return;
@@ -534,16 +549,20 @@ fn initGpuWeb() void {
         log.warn("WebGPU surface creation for {s} failed; rendering disabled", .{web.canvas_selector});
         return;
     };
-    _ = instance.?.requestAdapter(&.{ .compatible_surface = surface }, .{ .callback = onWebAdapter });
+    _ = instance.?.requestAdapter(&.{ .compatible_surface = surface }, .{ .callback = onWebAdapter, .userdata1 = webGenerationToken() });
 }
 
 fn onWebAdapter(
     status: wgpu.RequestAdapterStatus,
     adapter_opt: ?*wgpu.Adapter,
     message: wgpu.StringView,
-    _: ?*anyopaque,
+    generation: ?*anyopaque,
     _: ?*anyopaque,
 ) callconv(.c) void {
+    if (!webGenerationCurrent(generation)) {
+        if (adapter_opt) |a| a.release();
+        return;
+    }
     const adapter = adapter_opt orelse {
         log.warn("WebGPU adapter request failed (status {d}): {s}; rendering disabled", .{ @backingInt(status), message.toSlice() orelse "?" });
         return;
@@ -557,7 +576,7 @@ fn onWebAdapter(
         .device_lost_callback_info = .{ .callback = onWebDeviceLost },
         .uncaptured_error_callback_info = .{ .callback = onWebUncapturedError },
     };
-    _ = adapter.requestDevice(&device_desc, .{ .callback = onWebDevice, .userdata1 = adapter });
+    _ = adapter.requestDevice(&device_desc, .{ .callback = onWebDevice, .userdata1 = adapter, .userdata2 = webGenerationToken() });
 }
 
 fn onWebDevice(
@@ -565,10 +584,14 @@ fn onWebDevice(
     device_opt: ?*wgpu.Device,
     message: wgpu.StringView,
     userdata1: ?*anyopaque,
-    _: ?*anyopaque,
+    generation: ?*anyopaque,
 ) callconv(.c) void {
     const adapter: *wgpu.Adapter = @ptrCast(userdata1.?);
     defer adapter.release();
+    if (!webGenerationCurrent(generation)) {
+        if (device_opt) |d| d.release();
+        return;
+    }
     device = device_opt orelse {
         log.warn("WebGPU device request failed (status {d}): {s}; rendering disabled", .{ @backingInt(status), message.toSlice() orelse "?" });
         return;
@@ -964,7 +987,10 @@ pub fn closeWindow() void {
         s.release();
         surface = null;
     }
-    if (comptime !is_web) {
+    if (comptime is_web) {
+        // Invalidate a still-pending adapter/device request.
+        web_init_generation +%= 1;
+    } else {
         if (glfw_window) |win| win.destroy();
         glfw.terminate();
     }
