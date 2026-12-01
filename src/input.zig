@@ -5,6 +5,7 @@
 // comparing these against labelle-core's `*_CONTRACT_VERSION` consts. v1 is the
 // initial revision of each contract.
 pub const targets_input_contract: u32 = 1;
+const std = @import("std");
 const glfw = @import("zglfw");
 
 const MAX_KEYS = 512;
@@ -43,6 +44,7 @@ pub fn newFrame() void {
     mouse_wheel = 0;
 
     glfw.pollEvents();
+    snapshotGamepads();
 
     if (glfw_window) |win| {
         // GLFW's cursor position is in LOGICAL window coordinates, but the
@@ -144,25 +146,139 @@ pub fn getTouchId(index: u32) u64 {
 }
 
 // ── Gamepad ───────────────────────────────────────────────
+//
+// GLFW gamepad state, translated to the engine's canonical raylib-compatible
+// numbering: buttons [0,17], axes [0,5] (LX, LY, RX, RY, LT, RT). Same mapping
+// as labelle-bgfx's GLFW path, so a game reads the same codes on both
+// backends. The two "trigger as button" codes (10 = LEFT_TRIGGER_2, 12 =
+// RIGHT_TRIGGER_2) come from the analog trigger axes.
+//
+// A controller is readable only when GLFW has an SDL gamecontroller mapping
+// for its GUID. One it cannot map (e.g. a Switch Pro controller in Switch
+// mode) reports present (`isGamepadAvailable`) but reads as released / 0.
+// labelle-bgfx can route those through the SDL gamepad source; this backend
+// does not have that path. On macOS, reading a controller also needs Input
+// Monitoring permission for the host binary.
+const MAX_GAMEPADS = 16; // GLFW joystick slots 0..15
+const CANON_BUTTON_COUNT = 18; // canonical GamepadButton range [0,17]
+// GLFW triggers rest at -1 and reach +1 fully pressed.
+const TRIGGER_BUTTON_THRESHOLD: f32 = 0.0;
+
+// Rising-edge bookkeeping for `isGamepadButtonPressed`, taken in `newFrame`
+// right after `pollEvents`.
+var gp_prev_down: [MAX_GAMEPADS][CANON_BUTTON_COUNT]bool = @splat(@splat(false));
+var gp_pressed: [MAX_GAMEPADS][CANON_BUTTON_COUNT]bool = @splat(@splat(false));
+
+/// Canonical button -> GLFW gamepad button, or null for the trigger buttons
+/// (10/12, read from the axes) and codes with no GLFW equivalent (0 = UNKNOWN).
+fn canonToGlfwButton(button: u32) ?glfw.Gamepad.Button {
+    return switch (button) {
+        1 => .dpad_up,
+        2 => .dpad_right,
+        3 => .dpad_down,
+        4 => .dpad_left,
+        5 => .y, // RIGHT_FACE_UP
+        6 => .b, // RIGHT_FACE_RIGHT
+        7 => .a, // RIGHT_FACE_DOWN
+        8 => .x, // RIGHT_FACE_LEFT
+        9 => .left_bumper, // LEFT_TRIGGER_1
+        11 => .right_bumper, // RIGHT_TRIGGER_1
+        13 => .back, // MIDDLE_LEFT
+        14 => .guide, // MIDDLE
+        15 => .start, // MIDDLE_RIGHT
+        16 => .left_thumb,
+        17 => .right_thumb,
+        else => null,
+    };
+}
+
+/// Resolve a canonical button against a fetched GLFW gamepad state.
+fn glfwButtonDown(state: glfw.Gamepad.State, button: u32) bool {
+    if (button == 10) return state.axes[@backingInt(glfw.Gamepad.Axis.left_trigger)] > TRIGGER_BUTTON_THRESHOLD;
+    if (button == 12) return state.axes[@backingInt(glfw.Gamepad.Axis.right_trigger)] > TRIGGER_BUTTON_THRESHOLD;
+    const gb = canonToGlfwButton(button) orelse return false;
+    return state.buttons[@backingInt(gb)] == .press;
+}
+
+/// GLFW's state for gamepad slot `g`, or null when the slot holds no mapped
+/// gamepad (absent, disconnected, or a joystick GLFW cannot map).
+fn gamepadState(g: u32) ?glfw.Gamepad.State {
+    if (g >= MAX_GAMEPADS) return null;
+    const pad: glfw.Gamepad = @fromBackingInt(@intCast(@as(c_int, @intCast(g))));
+    if (!glfw.joystickIsGamepad(@fromBackingInt(@intCast(@as(c_int, @intCast(g)))))) return null;
+    return glfw.getGamepadState(pad) catch null;
+}
+
+/// Record every slot's button edges for this frame. One state read per slot.
+fn snapshotGamepads() void {
+    var g: u32 = 0;
+    while (g < MAX_GAMEPADS) : (g += 1) {
+        const state = gamepadState(g) orelse {
+            gp_pressed[g] = @splat(false);
+            gp_prev_down[g] = @splat(false);
+            continue;
+        };
+        updateEdges(g, state);
+    }
+}
+
+fn updateEdges(g: u32, state: glfw.Gamepad.State) void {
+    var b: u32 = 0;
+    while (b < CANON_BUTTON_COUNT) : (b += 1) {
+        const now = glfwButtonDown(state, b);
+        gp_pressed[g][b] = now and !gp_prev_down[g][b];
+        gp_prev_down[g][b] = now;
+    }
+}
 
 pub fn isGamepadAvailable(gamepad: u32) bool {
+    if (gamepad >= MAX_GAMEPADS) return false;
     return glfw.joystickPresent(@fromBackingInt(@intCast(gamepad)));
 }
 
 pub fn isGamepadButtonDown(gamepad: u32, button: u32) bool {
-    _ = gamepad;
-    _ = button;
-    return false;
+    if (button >= CANON_BUTTON_COUNT) return false;
+    const state = gamepadState(gamepad) orelse return false;
+    return glfwButtonDown(state, button);
 }
 
 pub fn isGamepadButtonPressed(gamepad: u32, button: u32) bool {
-    _ = gamepad;
-    _ = button;
-    return false;
+    if (gamepad >= MAX_GAMEPADS or button >= CANON_BUTTON_COUNT) return false;
+    return gp_pressed[gamepad][button];
 }
 
+/// Canonical axes 0..5 are GLFW's axes 0..5 (LX, LY, RX, RY, LT, RT).
 pub fn getGamepadAxisValue(gamepad: u32, axis: u32) f32 {
-    _ = gamepad;
-    _ = axis;
-    return 0;
+    if (axis >= glfw.Gamepad.Axis.count) return 0;
+    const state = gamepadState(gamepad) orelse return 0;
+    return state.axes[axis];
+}
+
+test "gamepad: canonical buttons map to GLFW's standard layout" {
+    var st: glfw.Gamepad.State = .{};
+    st.buttons[@backingInt(glfw.Gamepad.Button.a)] = .press;
+    st.buttons[@backingInt(glfw.Gamepad.Button.dpad_left)] = .press;
+    try std.testing.expect(glfwButtonDown(st, 7)); // RIGHT_FACE_DOWN
+    try std.testing.expect(glfwButtonDown(st, 4)); // LEFT_FACE_LEFT
+    try std.testing.expect(!glfwButtonDown(st, 6)); // RIGHT_FACE_RIGHT
+    try std.testing.expect(!glfwButtonDown(st, 0)); // UNKNOWN
+}
+
+test "gamepad: trigger buttons come from the trigger axes" {
+    var st: glfw.Gamepad.State = .{};
+    st.axes[@backingInt(glfw.Gamepad.Axis.left_trigger)] = -1.0; // at rest
+    st.axes[@backingInt(glfw.Gamepad.Axis.right_trigger)] = 0.8;
+    try std.testing.expect(!glfwButtonDown(st, 10));
+    try std.testing.expect(glfwButtonDown(st, 12));
+}
+
+test "gamepad: pressed is a rising edge" {
+    var st: glfw.Gamepad.State = .{};
+    st.buttons[@backingInt(glfw.Gamepad.Button.start)] = .press;
+    gp_prev_down[3] = @splat(false);
+    updateEdges(3, st);
+    try std.testing.expect(isGamepadButtonPressed(3, 15));
+    updateEdges(3, st); // still held
+    try std.testing.expect(!isGamepadButtonPressed(3, 15));
+    try std.testing.expect(!isGamepadButtonPressed(99, 15));
 }

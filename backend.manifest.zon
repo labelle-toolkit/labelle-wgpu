@@ -30,7 +30,7 @@
     .id = "labelle.wgpu",
 
     // Declared capabilities (#453) — what wgpu ACTUALLY implements TODAY. wgpu
-    // is a young DESKTOP-ONLY backend (sprite/text/gamepad are still polish TODOs
+    // is a young DESKTOP-ONLY backend (text is still a polish TODO
     // per assembler#287), so this set is deliberately minimal — declaring only
     // what the code genuinely does, never aspirational features.
     //
@@ -38,6 +38,9 @@
     //     (`isCompressed`) and uploads it GPU-native (`uploadCompressed` /
     //     `getCompressedTexture`, #341). The window submitter requests the ASTC
     //     device feature.
+    //   - `.gamepad_polling` — `input.zig` reads GLFW gamepad state (buttons,
+    //     axes, rising edges) in the canonical numbering labelle-bgfx uses.
+    //     Controllers GLFW has no SDL mapping for read as released / 0.
     //
     // NOT declared (the code does not implement these yet):
     //   - `.fonts`            — the `.fonts` capability denotes the font-atlas
@@ -47,12 +50,6 @@
     //                           loadable atlas — so a font-RESOURCE project must
     //                           reject wgpu (codex, PR #2).
     //   - `.screenshots`      — no takeScreenshot / framebuffer readback path.
-    //   - `.gamepad_polling`  — the gamepad button/axis reads are stubs
-    //                           (isGamepadButtonDown/Pressed → false,
-    //                           getGamepadAxisValue → 0); only joystick presence
-    //                           detection works, so polling is NOT genuinely
-    //                           implemented. Under-claiming here is safe; a
-    //                           gamepad-requiring project must reject wgpu.
     //   - `.raw_gui_adapter`  — no in-backend imgui adapter.
     //   - `.audio_ogg`        — the audio adapter only wires the mixer's WAV
     //                           path (`loadSound`/`loadMusic`); it has no
@@ -66,5 +63,6 @@
     //                           wgpu+wasm); it has no mobile/web target.
     .capabilities = .{
         .compressed_textures,
+        .gamepad_polling,
     },
 }
