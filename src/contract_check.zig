@@ -5,6 +5,7 @@ const core = @import("labelle_core");
 const window = @import("window");
 const input = @import("input");
 const gfx = @import("gfx");
+const audio = @import("audio");
 
 /// Force every wrapper method body of a labelle-core typed wrapper to be
 /// semantically analyzed at comptime. Merely instantiating `core.Backend(gfx)`
@@ -32,12 +33,36 @@ comptime {
     forceMethods(core.Backend(gfx));
     forceMethods(core.Window(window));
     forceMethods(core.InputInterface(input));
+    core.assertAudio(audio);
+    forceMethods(core.AudioInterface(audio));
+    _ = &audioLoaderShape;
+}
+
+/// The audio-loader seam exactly as the assembler's generated
+/// AudioBackendAdapter (`writeAudioBackendWiring`) calls it: decode, a
+/// field-by-field copy into `BackendAudio.DecodedAudio`, upload, keep the
+/// `Sound`, unload it. Referenced (never run) so a drift fails here.
+fn audioLoaderShape(file_type: [:0]const u8, data: []const u8, alloc: @import("std").mem.Allocator) anyerror!void {
+    const d = try audio.decodeAudio(file_type, data, alloc);
+    const backend_decoded: audio.DecodedAudio = .{
+        .samples = d.samples,
+        .sample_rate = d.sample_rate,
+        .channels = d.channels,
+    };
+    var slots: [1]?audio.Sound = @splat(null);
+    slots[0] = try audio.uploadSound(backend_decoded);
+    if (slots[0]) |s| audio.unloadSound(s);
 }
 
 // Loop-style backend: shouldQuit must be present (drives ownsLoop() and the
 // splice's loop-vs-callback entry choice, in step with manifest loop_style).
 comptime {
     if (!@hasDecl(window, "shouldQuit")) @compileError("loop-style backend must declare shouldQuit");
+}
+
+test "behavioral audio conformance" {
+    // Under `zig test` the audio module runs on the headless `NullSink`.
+    try core.conformance.runAudioSuite(audio);
 }
 
 test "behavioral window conformance" {

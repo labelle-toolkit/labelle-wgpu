@@ -41,6 +41,12 @@
     //   - `.gamepad_polling` — `input.zig` reads GLFW gamepad state (buttons,
     //     axes, rising edges) in the canonical numbering labelle-bgfx uses.
     //     Controllers GLFW has no SDL mapping for read as released / 0.
+    //   - `.audio_ogg`       — `audio.zig` implements the audio-loader seam
+    //     (`decodeAudio` / `uploadSound` / `unloadSound(Sound)`) over
+    //     labelle-audio's `labelle-audio-decode` (OGG via stb_vorbis, MP3 via
+    //     dr_mp3, WAV), resampled to the 48 kHz mixer rate; the legacy
+    //     `loadSound`/`loadMusic` also decode .ogg/.mp3 by extension. Output
+    //     goes to a miniaudio playback device (CoreAudio / WASAPI / ALSA-Pulse).
     //
     // NOT declared (the code does not implement these yet):
     //   - `.fonts`            — the `.fonts` capability denotes the font-atlas
@@ -51,10 +57,6 @@
     //                           reject wgpu (codex, PR #2).
     //   - `.screenshots`      — no takeScreenshot / framebuffer readback path.
     //   - `.raw_gui_adapter`  — no in-backend imgui adapter.
-    //   - `.audio_ogg`        — the audio adapter only wires the mixer's WAV
-    //                           path (`loadSound`/`loadMusic`); it has no
-    //                           `decodeAudio`/`uploadSound` seam, so the OGG/MP3
-    //                           decoders labelle-audio has since 0.6 are unused.
     //   - `.surface_loss`     — the surface reconfigure in window.zig handles
     //                           desktop DPI/resize/fullscreen, NOT the mobile GPU
     //                           surface destroy/recreate lifecycle.
@@ -64,5 +66,6 @@
     .capabilities = .{
         .compressed_textures,
         .gamepad_polling,
+        .audio_ogg,
     },
 }
