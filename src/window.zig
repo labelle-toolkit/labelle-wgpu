@@ -1,7 +1,7 @@
 /// WebGPU window backend — GLFW windowing + the wgpu render submitter.
 ///
 /// The CPU side of rendering lives in gfx.zig (NDC vertex batching); this
-/// file owns the GPU spine: instance → surface (Win32 HWND) → adapter →
+/// file owns the GPU spine: instance → native window surface → adapter →
 /// device/queue → surface configure, and the per-frame acquire → upload →
 /// render-pass → submit → present that drains gfx's shape + sprite batches.
 /// The batch vertices are already NDC, so both pipelines are passthrough
@@ -273,8 +273,40 @@ fn createSurface(win: *glfw.Window) ?*wgpu.Surface {
             const surface_desc = wgpu.surfaceDescriptorFromMetalLayer(.{ .layer = layer });
             return instance.?.createSurface(&surface_desc);
         },
+        .linux => switch (glfw.getPlatform()) {
+            .x11 => {
+                const display = glfw.getX11Display();
+                const xid = glfw.getX11Window(win);
+                if (display == null or xid == 0) {
+                    log.warn("missing X11 display or window from GLFW", .{});
+                    return null;
+                }
+                const source = wgpu.SurfaceSourceXlibWindow{
+                    .display = display.?,
+                    .window = xid,
+                };
+                return instance.?.createSurface(&.{ .next_in_chain = &source.chain });
+            },
+            .wayland => {
+                const display = glfw.getWaylandDisplay();
+                const wl_surface = glfw.getWaylandWindow(win);
+                if (display == null or wl_surface == null) {
+                    log.warn("missing Wayland display or surface from GLFW", .{});
+                    return null;
+                }
+                const source = wgpu.SurfaceSourceWaylandSurface{
+                    .display = display.?,
+                    .surface = wl_surface.?,
+                };
+                return instance.?.createSurface(&.{ .next_in_chain = &source.chain });
+            },
+            else => {
+                log.warn("unsupported GLFW platform for a Linux wgpu surface: {s}", .{@tagName(glfw.getPlatform())});
+                return null;
+            },
+        },
         else => {
-            log.warn("wgpu surface creation only wired for Windows/macOS so far; rendering disabled", .{});
+            log.warn("wgpu surface creation is unsupported on {s}", .{@tagName(builtin.target.os.tag)});
             return null;
         },
     }
@@ -290,9 +322,6 @@ fn initGpu() void {
 
     surface = createSurface(win) orelse {
         log.warn("wgpu surface creation failed; rendering disabled", .{});
-        // createSurface returns null on platforms without a wired surface
-        // (e.g. Linux) as well as on a genuine failure — release the
-        // instance we just created so it doesn't leak on that path.
         instance.?.release();
         instance = null;
         return;
@@ -736,6 +765,11 @@ pub fn closeWindow() void {
         sprite_bind_group_layout = null;
     }
 
+    // The wgpu surface borrows the native window and display from GLFW.
+    if (surface) |s| {
+        s.release();
+        surface = null;
+    }
     if (glfw_window) |win| win.destroy();
     glfw.terminate();
     glfw_window = null;

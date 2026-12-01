@@ -9,12 +9,9 @@ permissions:
   contents: read
 
 jobs:
-  build-test:
-    name: build + test
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  build-test-linux:
+    name: build + test (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +21,6 @@ jobs:
         with:
           version: 0.17.1
       - name: Install GLFW deps (Linux)
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxinerama-dev libxrandr-dev
@@ -33,13 +29,14 @@ jobs:
       - name: Build + test
         run: zig build test
 
-  example-demo:
-    name: wgpu example demo (macOS Metal)
+  build-test-macos:
+    name: build + test and Metal examples (macos-latest)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
+          path: labelle-wgpu
           persist-credentials: false
       - uses: mlugg/setup-zig@v2
         with:
@@ -50,65 +47,50 @@ jobs:
           path: |
             ~/.cache/zig
             ~/Library/Caches/zig
-            example/.zig-cache
-          key: wgpu-ex-${{ runner.os }}-${{ hashFiles('build.zig.zon', 'example/build.zig.zon') }}
+            labelle-wgpu/example/.zig-cache
+          key: wgpu-ex-${{ runner.os }}-${{ hashFiles('labelle-wgpu/build.zig.zon', 'labelle-wgpu/example/build.zig.zon') }}
           restore-keys: |
             wgpu-ex-${{ runner.os }}-
+      - name: Build + test
+        working-directory: labelle-wgpu
+        run: zig build test
       # Real Apple render path: links Metal/QuartzCore/Foundation + compiles the
       # CAMetalLayer surface in window.zig.
       - name: Build the demo
-        run: cd example && zig build
+        working-directory: labelle-wgpu/example
+        run: zig build
 
-  # Assembler-integration: generate examples/wgpu-app THROUGH the assembler
-  # (manifest splice + fetch of this backend) and build it on Metal. Locks the
-  # wgpu manifest/fragments → buildable+correctly-linked project pipeline — the
-  # coverage that lived in labelle-assembler's examples/wgpu before wgpu was
-  # slimmed out of it. macOS so the frameworks link for real. The app pins
-  # released core/engine/gfx (fetched) + the assembler/cli as siblings (the flip
-  # is unreleased, built from main).
-  assembler-integration:
-    name: wgpu-app via assembler (macOS Metal)
-    if: ${{ github.event_name == 'pull_request' }}
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - name: Checkout labelle-wgpu
-        uses: actions/checkout@v4
-        with:
-          path: labelle-wgpu
-          persist-credentials: false
-      - name: Checkout labelle-assembler (main)
+      # Build the generated app on the same runner. The assembler and CLI
+      # releases are pinned to match the Zig 0.17.1 toolchain.
+      - name: Checkout labelle-assembler
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
           repository: labelle-toolkit/labelle-assembler
-          ref: main
+          ref: v0.128.0
           path: labelle-assembler
           persist-credentials: false
-      - name: Checkout labelle-cli (main)
+      - name: Checkout labelle-cli
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
           repository: labelle-toolkit/labelle-cli
-          ref: main
+          ref: v5.0.0
           path: labelle-cli
           persist-credentials: false
-      - name: Checkout labelle-gui for the labelle-cli build
-        uses: actions/checkout@v4
-        with:
-          repository: labelle-toolkit/labelle-gui
-          ref: main
-          path: labelle-cli/zig-pkg/labelle-gui
-          persist-credentials: false
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
       - name: Build labelle-assembler
-        run: cd labelle-assembler && zig build
+        if: github.event_name == 'pull_request'
+        working-directory: labelle-assembler
+        run: zig build
       - name: Build labelle-cli
-        run: cd labelle-cli && zig build
+        if: github.event_name == 'pull_request'
+        working-directory: labelle-cli
+        run: zig build
       - name: Generate + build wgpu-app (Metal)
+        if: github.event_name == 'pull_request'
+        working-directory: labelle-wgpu/examples/wgpu-app
         run: |
-          cd labelle-wgpu/examples/wgpu-app
-          $GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle generate
+          "$GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle" generate
           # Lock the link fragment: the generated build MUST link the Apple
           # frameworks wgpu-native needs (regression guard from the old
           # assembler examples/wgpu step).
