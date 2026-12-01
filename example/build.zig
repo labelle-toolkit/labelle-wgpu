@@ -21,6 +21,10 @@ pub fn build(b: *std.Build) void {
     exe_mod.addImport("input", wgpu_backend.module("input"));
     exe_mod.addImport("audio", wgpu_backend.module("audio"));
     exe_mod.addImport("window", wgpu_backend.module("window"));
+    // TrueType demo font: the backend's Roboto test fixture, embedded via
+    // `@embedFile("demo_font")`. Read through the path dependency, so the
+    // example ships no font of its own.
+    exe_mod.addAnonymousImport("demo_font", .{ .root_source_file = wgpu_backend.path("tests/fixtures/Roboto-Medium.ttf") });
 
     const exe = b.addExecutable(.{
         .name = "wgpu-demo",

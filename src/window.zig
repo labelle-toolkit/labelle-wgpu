@@ -191,6 +191,11 @@ var sprite_vertex_buffer: ?*wgpu.Buffer = null;
 var sprite_index_buffer: ?*wgpu.Buffer = null;
 var sprite_bind_group_layout: ?*wgpu.BindGroupLayout = null;
 var sprite_sampler: ?*wgpu.Sampler = null;
+// Bilinear twin of `sprite_sampler`, bound only for textures that ask for it
+// (`TexturePixels.linear` — baked TTF font atlases, whose antialiased coverage
+// would alias under nearest sampling). Null ⇒ those textures fall back to the
+// nearest sampler, which still renders correctly, just less smoothly.
+var sprite_sampler_linear: ?*wgpu.Sampler = null;
 
 const MAX_VERTEX_BYTES: u64 = 16384 * @sizeOf(ShapeVertex);
 const MAX_INDEX_BYTES: u64 = 32768 * @sizeOf(u32);
@@ -494,8 +499,8 @@ fn initGpu() void {
 }
 
 /// Build the textured-quad pipeline: bind group layout (texture + sampler),
-/// a clamp/nearest sampler, the sprite render pipeline, and its vertex/index
-/// buffers. Failures here log + leave `sprite_pipeline` null; the shape path
+/// a clamp/nearest sampler (plus a clamp/linear one for font atlases), the
+/// sprite render pipeline, and its vertex/index buffers. Failures here log + leave `sprite_pipeline` null; the shape path
 /// stays fully functional and sprite draws are skipped (with a warning) until
 /// the pipeline exists. Must run after `device`/`queue` are live.
 fn initSpritePipeline() void {
@@ -548,6 +553,15 @@ fn initSpritePipeline() void {
         log.warn("wgpu sprite sampler creation failed; sprite rendering disabled", .{});
         return;
     };
+    sprite_sampler_linear = dev.createSampler(&wgpu.SamplerDescriptor{
+        .address_mode_u = .clamp_to_edge,
+        .address_mode_v = .clamp_to_edge,
+        .mag_filter = .linear,
+        .min_filter = .linear,
+    });
+    if (sprite_sampler_linear == null) {
+        log.warn("wgpu linear sprite sampler creation failed; font atlases fall back to nearest sampling", .{});
+    }
 
     const attributes = [_]wgpu.VertexAttribute{
         .{ .format = .float32x2, .offset = 0, .shader_location = 0 }, // position
@@ -694,7 +708,10 @@ fn getOrCreateGpuTexture(id: u32) ?*wgpu.BindGroup {
     const dev = device orelse return null;
     const q = queue orelse return null;
     const layout = sprite_bind_group_layout orelse return null;
-    const sampler = sprite_sampler orelse return null;
+    const nearest_sampler = sprite_sampler orelse return null;
+    // Per-texture sampler choice; only an RGBA8 slot flagged `linear` (a baked
+    // font atlas) switches to the bilinear sampler.
+    var sampler = nearest_sampler;
 
     // GPU-compressed (ASTC) slots upload the raw blocks as-is to an ASTC
     // texture (#341); everything else is RGBA8. A compressed id never surfaces
@@ -705,6 +722,9 @@ fn getOrCreateGpuTexture(id: u32) ?*wgpu.BindGroup {
     else blk: {
         const px = gfx.getTexturePixels(id) orelse return null;
         if (px.width == 0 or px.height == 0) return null;
+        if (px.linear) {
+            if (sprite_sampler_linear) |lin| sampler = lin;
+        }
 
         const t = dev.createTexture(&wgpu.TextureDescriptor{
             .usage = wgpu.TextureUsages.texture_binding | wgpu.TextureUsages.copy_dst,
@@ -823,6 +843,10 @@ pub fn closeWindow() void {
     if (sprite_sampler) |s| {
         s.release();
         sprite_sampler = null;
+    }
+    if (sprite_sampler_linear) |s| {
+        s.release();
+        sprite_sampler_linear = null;
     }
     if (sprite_bind_group_layout) |l| {
         l.release();

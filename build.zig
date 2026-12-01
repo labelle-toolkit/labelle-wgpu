@@ -34,6 +34,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     if (wgpu_mod_opt) |m| gfx_mod.addImport("wgpu", m);
+    addStbTruetype(b, gfx_mod);
 
     // ── Input backend module ────────────────────────────────────────
     const input_mod = b.addModule("input", .{
@@ -100,14 +101,18 @@ pub fn build(b: *std.Build) void {
     // native artifact and unused by the decode path), so its decode
     // tests build on any host. `link_libc = true` resolves the libc
     // FILE externs used by the legacy `loadTexture` path-loader.
-    const gfx_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/gfx.zig"),
-            .target = host_target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
+    const gfx_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/gfx.zig"),
+        .target = host_target,
+        .optimize = optimize,
+        .link_libc = true,
     });
+    addStbTruetype(b, gfx_test_mod);
+    // Real-TTF fixture for the `decodeFont` tests, embedded via
+    // `@embedFile("roboto_ttf")`. Test-only and outside `src/`, so it never
+    // ships in the package tarball (`build.zig.zon` `.paths`).
+    gfx_test_mod.addAnonymousImport("roboto_ttf", .{ .root_source_file = b.path("tests/fixtures/Roboto-Medium.ttf") });
+    const gfx_tests = b.addTest(.{ .root_module = gfx_test_mod });
 
     // ── ASTC container-parsing tests (#341) ─────────────────────────
     // `gfx/astc.zig` is pure byte parsing with no wgpu dependency, so it
@@ -194,4 +199,14 @@ pub fn build(b: *std.Build) void {
             }
         } else |_| {}
     }
+}
+
+/// stb_truetype (vendored at `src/c/`) — the TTF/OTF baker behind the
+/// `.fonts` capability (`src/gfx/font_ttf.zig`'s `decodeFont`). One C TU;
+/// the Zig side declares the `stbtt_*` symbols it calls as `extern fn`, so no
+/// translate-c step is needed. stb_truetype pulls `malloc`/`free` and libm
+/// (`sqrt`, `floor`, …) from libc, which every gfx module already links.
+fn addStbTruetype(b: *std.Build, mod: *std.Build.Module) void {
+    mod.addIncludePath(b.path("src/c"));
+    mod.addCSourceFile(.{ .file = b.path("src/c/stb_truetype_impl.c"), .flags = &.{} });
 }

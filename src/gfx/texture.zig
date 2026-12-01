@@ -28,6 +28,12 @@ const TextureSlot = struct {
     /// `writeTexture` the blocks with the compressed data layout. null =
     /// ordinary RGBA8 texture (read via `getTexturePixels`).
     compressed: ?CompressedInfo = null,
+    /// Sample this texture bilinearly instead of with the backend's default
+    /// nearest sampler. Only set by `adoptRgba` for baked TTF font atlases
+    /// (`font_ttf.zig`): their glyphs are antialiased coverage that a
+    /// nearest sampler would alias as soon as the text is drawn at any size
+    /// other than the baked one. Sprites keep the crisp nearest default.
+    linear: bool = false,
 };
 
 /// ASTC block dimensions for a compressed slot. The submitter maps these to
@@ -119,6 +125,25 @@ pub fn uploadTexture(decoded: DecodedImage) !Texture {
     return Texture{ .id = id, .width = w, .height = h };
 }
 
+/// Register an RGBA8 buffer the caller hands OVER (page_allocator-owned;
+/// `uploadTexture` copies instead). Used by the font-atlas upload, which
+/// has to build the RGBA8 expansion anyway, so a second copy would be pure
+/// waste. On error the buffer is NOT freed — the caller still owns it.
+/// `linear` selects the bilinear sampler in the window submitter (see
+/// `TextureSlot.linear`).
+pub fn adoptRgba(owned: []u8, width: u32, height: u32, linear: bool) !Texture {
+    const id = next_texture_id;
+    if (id >= MAX_TEXTURES) return error.LoadFailed;
+    if (width == 0 or height == 0) return error.LoadFailed;
+    const expected = std.math.mul(usize, @as(usize, width) * @as(usize, height), 4) catch return error.LoadFailed;
+    if (owned.len != expected) return error.LoadFailed;
+    const w = std.math.cast(i32, width) orelse return error.LoadFailed;
+    const h = std.math.cast(i32, height) orelse return error.LoadFailed;
+    textures[id] = .{ .pixels = owned, .width = w, .height = h, .active = true, .linear = linear };
+    next_texture_id += 1;
+    return Texture{ .id = id, .width = w, .height = h };
+}
+
 pub fn unloadTexture(texture: Texture) void {
     if (texture.id >= MAX_TEXTURES) return;
     const slot = &textures[texture.id];
@@ -136,6 +161,9 @@ pub const TexturePixels = struct {
     pixels: []const u8,
     width: u32,
     height: u32,
+    /// Bilinear sampling requested (baked font atlases); false = the
+    /// backend's default nearest sampler.
+    linear: bool = false,
 };
 
 /// Look up the RGBA8 pixel buffer for a texture id. Returns null for an
@@ -152,6 +180,7 @@ pub fn getTexturePixels(id: u32) ?TexturePixels {
         .pixels = px,
         .width = @intCast(slot.width),
         .height = @intCast(slot.height),
+        .linear = slot.linear,
     };
 }
 

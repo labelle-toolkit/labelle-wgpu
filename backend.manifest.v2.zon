@@ -29,10 +29,11 @@
     .id = "labelle.wgpu",
 
     // Same set as the v1 manifest (see its comments): GPU-native ASTC
-    // decode/upload (#341) and GLFW gamepad polling. A non-empty set opts into
-    // resolve-time capability enforcement; v2 must not drop capability
-    // negotiation.
-    .capabilities = .{ .compressed_textures, .gamepad_polling },
+    // decode/upload (#341), GLFW gamepad polling, and the TTF font-atlas
+    // loader seam (decodeFont / uploadFontAtlas / FontAtlas + drawTextWithFont).
+    // A non-empty set opts into resolve-time capability enforcement; v2 must
+    // not drop capability negotiation.
+    .capabilities = .{ .compressed_textures, .gamepad_polling, .fonts },
 
     // root_alias defaults to `backend_<name>`, so the generated root imports
     // these as `backend_gfx`/`backend_input`/… exactly as the enum path does.
