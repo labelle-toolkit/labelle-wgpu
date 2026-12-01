@@ -304,19 +304,12 @@ pub fn build(b: *std.Build) void {
     // the module asks for `-lSDL2` and the compile resolves it even for an
     // object. So when the SDL source is wired and the target is foreign, the
     // compile proofs below use test-only copies of `input`/`window` that
-    // import `sdl_gamepad` without linking SDL2, and stop at an object file
-    // (SDL symbols stay undefined): every test is still analyzed and
-    // code-generated, only the final link is skipped.
+    // import `sdl_gamepad` without linking SDL2. Nothing consumes those test
+    // binaries, so the build runs them with `-fno-emit-bin`: every test is
+    // analyzed and code-generated and nothing is linked (SDL symbols stay
+    // undefined). Not `emit_object`: with the C sources gfx (stb_truetype) and
+    // audio (miniaudio) carry, COFF refuses to fold several objects into one.
     const cross_sdl = sdl_gp_mod != null and !native_target;
-    // COFF can't fold several objects into one test object ("coff does not
-    // support linking multiple objects into one"), and the window and
-    // contract proofs carry C objects (stb_truetype in gfx; miniaudio,
-    // stb_vorbis and dr_mp3 in audio). On a foreign Windows target those two
-    // proofs therefore compile as static libraries: an archive keeps the
-    // objects apart, and the analysis is the same (the contract checks are
-    // `comptime` blocks; the contract suite's two runtime tests only run
-    // natively anyway). `input` carries no C and stays a test object.
-    const coff_proof = cross_sdl and target.result.ofmt == .coff;
     const input_test_mod = if (cross_sdl) blk: {
         const m = b.createModule(.{
             .root_source_file = b.path("src/input.zig"),
@@ -341,9 +334,9 @@ pub fn build(b: *std.Build) void {
     // The tests build GLFW state structs by hand and never call into GLFW, but
     // the module imports zglfw, so link its artifact. Run them for the native
     // target; keep the compile proof when cross-compiling.
-    const input_tests = b.addTest(.{ .root_module = input_test_mod, .emit_object = cross_sdl });
-    // An object file links nothing (COFF also rejects folding a static lib
-    // into a test object), so the GLFW link is for linked tests only.
+    const input_tests = b.addTest(.{ .root_module = input_test_mod });
+    // Cross-SDL compile proofs are never linked, so the GLFW link is for the
+    // linked (native or non-SDL) tests only.
     if (!cross_sdl) input_tests.root_module.linkLibrary(glfw_artifact);
     if (native_target) {
         test_step.dependOn(&b.addRunArtifact(input_tests).step);
@@ -360,12 +353,8 @@ pub fn build(b: *std.Build) void {
     // step; depend on the compile step (not a run step) so it works under
     // cross-compilation where the produced binary can't be executed.
     if (wgpu_mod_opt != null) {
-        if (coff_proof) {
-            test_step.dependOn(&b.addLibrary(.{ .name = "window_proof", .linkage = .static, .root_module = window_test_mod }).step);
-        } else {
-            const window_tests = b.addTest(.{ .root_module = window_test_mod, .emit_object = cross_sdl });
-            test_step.dependOn(&window_tests.step);
-        }
+        const window_tests = b.addTest(.{ .root_module = window_test_mod });
+        test_step.dependOn(&window_tests.step);
 
         // ── labelle-core contract conformance self-check (#502) ─────────
         // Test-only module that imports labelle-core and compile-proves this
@@ -394,11 +383,7 @@ pub fn build(b: *std.Build) void {
                     .{ .name = "audio", .module = audio_mod },
                 },
             });
-            if (coff_proof) {
-                test_step.dependOn(&b.addLibrary(.{ .name = "contract_proof", .linkage = .static, .root_module = contract_check_mod }).step);
-                return;
-            }
-            const contract_check = b.addTest(.{ .root_module = contract_check_mod, .emit_object = cross_sdl });
+            const contract_check = b.addTest(.{ .root_module = contract_check_mod });
             if (!cross_sdl) contract_check.root_module.linkLibrary(glfw_artifact);
             if (native_target) {
                 test_step.dependOn(&b.addRunArtifact(contract_check).step);
