@@ -33,6 +33,42 @@ jobs:
       - name: Build + test (gamepad via GLFW)
         run: zig build test -Dgamepad_enabled=false
 
+  # Browser WebGPU build: links the example with emcc (+ the emdawnwebgpu
+  # port), checks src/web/wgpu.zig against the port's webgpu.h and runs the
+  # host tests of the web graph. Nothing is run in a browser here.
+  build-web:
+    name: wasm32-emscripten example (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.23
+      - name: Host tests (web graph)
+        run: zig build test -Dtarget=wasm32-emscripten --summary all
+      - name: Build the web example
+        working-directory: example
+        run: |
+          test -n "$EMSDK" || { echo "E: setup-emsdk did not export EMSDK"; exit 1; }
+          zig build -Dtarget=wasm32-emscripten -Doptimize=ReleaseSafe --summary all
+          ls -l zig-out/web
+          for f in wgpu-demo.html wgpu-demo.js wgpu-demo.wasm; do
+            test -s "zig-out/web/$f" || { echo "E: missing zig-out/web/$f"; exit 1; }
+          done
+      # Debug links a different C sanitizer mode (trap, set in build.zig's
+      # buildWeb) than the default full UBSan, whose runtime emcc lacks.
+      - name: Build the web example (Debug)
+        working-directory: example
+        run: zig build -Dtarget=wasm32-emscripten --prefix zig-out/debug --summary all
+      - name: ABI check against emdawnwebgpu's webgpu.h
+        run: zig build web-abi-check -Dtarget=wasm32-emscripten --summary all
+
   build-test-macos:
     name: build + test and Metal examples (macos-latest)
     runs-on: macos-latest

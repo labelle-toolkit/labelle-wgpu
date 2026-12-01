@@ -8,6 +8,13 @@ const std = @import("std");
 
 const types = @import("types.zig");
 const astc = @import("astc.zig");
+
+/// Slot-owned pixel/block buffers. On wasm32-emscripten, Emscripten's malloc
+/// owns the wasm heap and `page_allocator` would grow memory behind its back
+/// (the two then hand out the same pages; labelle-bgfx keeps the same rule),
+/// so the web build allocates through libc. `pub` so the font atlas allocates
+/// the RGBA it hands to `adoptRgba` from the same allocator.
+pub const heap = if (@import("builtin").target.os.tag == .emscripten) std.heap.c_allocator else std.heap.page_allocator;
 const Texture = types.Texture;
 
 // ── Texture storage ────────────────────────────────────────────────────
@@ -73,7 +80,7 @@ pub fn loadTexture(path: [:0]const u8) !Texture {
     if (fseek(file, 0, SEEK_SET) != 0) return error.LoadFailed;
     const file_size: usize = @intCast(file_size_signed);
 
-    const allocator = std.heap.page_allocator;
+    const allocator = heap;
     const file_buf = allocator.alloc(u8, file_size) catch return error.LoadFailed;
     defer allocator.free(file_buf);
 
@@ -107,7 +114,7 @@ pub fn decodeImage(
 /// decoded pixels in the texture slot (drawTexturePro uploads them
 /// lazily via `wgpuQueueWriteTexture` — or a stub path, depending on
 /// renderer state), so we COPY `decoded.pixels` into a fresh
-/// page_allocator buffer that the slot owns. We do NOT free
+/// `heap` buffer that the slot owns. We do NOT free
 /// `decoded.pixels` — the caller owns that buffer on both the success
 /// and the discard paths.
 pub fn uploadTexture(decoded: DecodedImage) !Texture {
@@ -115,7 +122,7 @@ pub fn uploadTexture(decoded: DecodedImage) !Texture {
     if (id >= MAX_TEXTURES) return error.LoadFailed;
     if (decoded.width == 0 or decoded.height == 0) return error.LoadFailed;
 
-    const owned = std.heap.page_allocator.alloc(u8, decoded.pixels.len) catch return error.LoadFailed;
+    const owned = heap.alloc(u8, decoded.pixels.len) catch return error.LoadFailed;
     @memcpy(owned, decoded.pixels);
 
     const w: i32 = @intCast(decoded.width);
@@ -125,7 +132,7 @@ pub fn uploadTexture(decoded: DecodedImage) !Texture {
     return Texture{ .id = id, .width = w, .height = h };
 }
 
-/// Register an RGBA8 buffer the caller hands OVER (page_allocator-owned;
+/// Register an RGBA8 buffer the caller hands OVER (`heap`-owned;
 /// `uploadTexture` copies instead). Used by the font-atlas upload, which
 /// has to build the RGBA8 expansion anyway, so a second copy would be pure
 /// waste. On error the buffer is NOT freed — the caller still owns it.
@@ -148,7 +155,7 @@ pub fn unloadTexture(texture: Texture) void {
     if (texture.id >= MAX_TEXTURES) return;
     const slot = &textures[texture.id];
     if (slot.pixels) |px| {
-        std.heap.page_allocator.free(px);
+        heap.free(px);
     }
     slot.* = .{};
 }
@@ -262,7 +269,7 @@ pub fn uploadCompressed(data: []const u8) !Texture {
     if (id >= MAX_TEXTURES) return error.LoadFailed;
     if (info.width == 0 or info.height == 0) return error.LoadFailed;
 
-    const owned = std.heap.page_allocator.alloc(u8, info.blocks.len) catch return error.LoadFailed;
+    const owned = heap.alloc(u8, info.blocks.len) catch return error.LoadFailed;
     @memcpy(owned, info.blocks);
 
     const w: i32 = @intCast(info.width);
