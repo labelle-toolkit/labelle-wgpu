@@ -79,6 +79,7 @@ extern fn stbtt_ScaleForPixelHeight(info: *const anyopaque, pixels: f32) f32;
 extern fn stbtt_GetKerningTableLength(info: *const anyopaque) c_int;
 extern fn stbtt_GetKerningTable(info: *const anyopaque, table: [*]StbKerningEntry, table_length: c_int) c_int;
 extern fn stbtt_FindGlyphIndex(info: *const anyopaque, unicode_codepoint: c_int) c_int;
+extern fn stbtt_GetGlyphKernAdvance(info: *const anyopaque, glyph1: c_int, glyph2: c_int) c_int;
 
 extern fn labelle_stbtt_sizeof_fontinfo() usize;
 extern fn labelle_stbtt_sizeof_pack_context() usize;
@@ -198,6 +199,11 @@ pub fn decodeFont(
     const atlas_w_c = std.math.cast(c_int, params.atlas_width) orelse return error.FontAtlasTooLarge;
     const atlas_h_c = std.math.cast(c_int, params.atlas_height) orelse return error.FontAtlasTooLarge;
 
+    // stb_truetype trusts its input completely (it takes a bare pointer, no
+    // length), so a truncated asset would be read out of bounds. Bounds-check
+    // the sfnt header and table directory first.
+    if (!sfntLooksSane(data)) return error.FontDecodeFailed;
+
     // `font_index = 0`: TTC collections are out of scope.
     const font_info = try allocator.alignedAlloc(u8, stb_storage_align, labelle_stbtt_sizeof_fontinfo());
     defer allocator.free(font_info);
@@ -299,6 +305,63 @@ pub fn decodeFont(
     };
 }
 
+fn readU16Be(data: []const u8, at: usize) ?u16 {
+    if (at > data.len or data.len - at < 2) return null;
+    return std.mem.readInt(u16, data[at..][0..2], .big);
+}
+
+fn readU32Be(data: []const u8, at: usize) ?u32 {
+    if (at > data.len or data.len - at < 4) return null;
+    return std.mem.readInt(u32, data[at..][0..4], .big);
+}
+
+/// Structural pre-check before `data` reaches stb_truetype, which does no
+/// bounds checking of its own. Accepts the sfnt version tags stb accepts
+/// (plus a `ttcf` collection, resolved to font 0 like `decodeFont` does) and
+/// requires the table directory and every table record it lists to lie
+/// inside `data`. This catches truncated or garbage assets (the realistic
+/// failure); it is not a full OpenType validator, so a hand-crafted font
+/// with in-bounds tables but corrupt internal offsets can still mislead stb.
+pub fn sfntLooksSane(data: []const u8) bool {
+    var font_start: usize = 0;
+    const tag = readU32Be(data, 0) orelse return false;
+    if (tag == 0x74746366) { // 'ttcf'
+        const version = readU32Be(data, 4) orelse return false;
+        if (version != 0x00010000 and version != 0x00020000) return false;
+        const num_fonts = readU32Be(data, 8) orelse return false;
+        if (num_fonts == 0) return false;
+        font_start = readU32Be(data, 12) orelse return false;
+    }
+    const version = readU32Be(data, font_start) orelse return false;
+    switch (version) {
+        0x00010000, // OpenType 1.0 / TrueType
+        0x31000000, // '1\0\0\0' TrueType 1
+        0x4F54544F, // 'OTTO' CFF
+        0x74727565, // 'true' Apple TrueType
+        0x74797031, // 'typ1'
+        => {},
+        else => return false,
+    }
+    const num_tables = readU16Be(data, font_start + 4) orelse return false;
+    if (num_tables == 0) return false;
+    const dir_start = font_start + 12;
+    const dir_len = @as(usize, num_tables) * 16;
+    if (dir_start > data.len or data.len - dir_start < dir_len) return false;
+    var i: usize = 0;
+    while (i < num_tables) : (i += 1) {
+        const rec = dir_start + i * 16;
+        const offset = readU32Be(data, rec + 8) orelse return false;
+        const length = readU32Be(data, rec + 12) orelse return false;
+        if (offset > data.len or data.len - offset < length) return false;
+    }
+    return true;
+}
+
+/// Largest baked glyph set for which the GPOS pair scan (N² kern queries)
+/// runs. Plain ASCII (95) and Latin-1 (224) are well inside it; a bake
+/// past this keeps legacy `kern` pairs only.
+const max_gpos_scan_glyphs = 256;
+
 /// Pull the font's legacy `kern` table in one pass (O(N + K) rather than an
 /// N² per-pair query) and keep only pairs between baked codepoints. The table
 /// is keyed by glyph index, so map glyph index → codepoint over the baked set.
@@ -309,7 +372,7 @@ fn bakeKerning(
     allocator: std.mem.Allocator,
 ) ![]KernPair {
     const pair_count_i = stbtt_GetKerningTableLength(font_info);
-    if (pair_count_i <= 0) return allocator.alloc(KernPair, 0);
+    if (pair_count_i <= 0) return bakeGposKerning(font_info, codepoint_index, scale, allocator);
     const pair_count: usize = @intCast(pair_count_i);
 
     const GlyphMapEntry = struct { glyph: c_int, codepoint: u32 };
@@ -358,6 +421,44 @@ fn bakeKerning(
             .second = second,
             .advance = @as(f32, @floatFromInt(entry.advance)) * scale,
         });
+    }
+    return list.toOwnedSlice(allocator);
+}
+
+/// Kerning for fonts that store it only in GPOS (Roboto, most modern
+/// fonts): stb exposes no GPOS table dump, so query every ordered pair of
+/// baked glyphs through `stbtt_GetGlyphKernAdvance` (which reads GPOS). Bounded
+/// by `max_gpos_scan_glyphs`; returns an empty slice past it or when the
+/// font has no pair adjustments.
+fn bakeGposKerning(
+    font_info: *const anyopaque,
+    codepoint_index: []const CodepointEntry,
+    scale: f32,
+    allocator: std.mem.Allocator,
+) ![]KernPair {
+    if (codepoint_index.len > max_gpos_scan_glyphs) return allocator.alloc(KernPair, 0);
+
+    const glyph_ids = try allocator.alloc(c_int, codepoint_index.len);
+    defer allocator.free(glyph_ids);
+    for (codepoint_index, glyph_ids) |entry, *g| {
+        const cp_c = std.math.cast(c_int, entry.codepoint) orelse std.math.maxInt(c_int);
+        g.* = stbtt_FindGlyphIndex(font_info, cp_c);
+    }
+
+    var list: std.ArrayList(KernPair) = .empty;
+    errdefer list.deinit(allocator);
+    for (codepoint_index, glyph_ids) |first, g1| {
+        if (g1 == 0) continue; // .notdef: unmapped codepoint
+        for (codepoint_index, glyph_ids) |second, g2| {
+            if (g2 == 0) continue;
+            const adv = stbtt_GetGlyphKernAdvance(font_info, g1, g2);
+            if (adv == 0) continue;
+            try list.append(allocator, .{
+                .first = first.codepoint,
+                .second = second.codepoint,
+                .advance = @as(f32, @floatFromInt(adv)) * scale,
+            });
+        }
     }
     return list.toOwnedSlice(allocator);
 }

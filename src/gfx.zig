@@ -700,6 +700,32 @@ test "font: layoutText walks UTF-8, skips blanks and keeps quads inside the atla
     try std.testing.expectApproxEqAbs(2 * w16, w32, 0.01);
 }
 
+test "font: decodeFont rejects truncated font data before stb reads it" {
+    const params = FontBakeParams{};
+    // One zero byte (Codex repro: overflowed in stbtt_GetFontOffsetForIndex).
+    try std.testing.expectError(error.FontDecodeFailed, decodeFont("ttf", &[_]u8{0}, &params, std.testing.allocator));
+    // A valid header whose table directory / tables run past the end.
+    try std.testing.expect(font_ttf.sfntLooksSane(roboto_ttf));
+    for ([_]usize{ 4, 12, 64, roboto_ttf.len / 2, roboto_ttf.len - 1 }) |n| {
+        try std.testing.expect(!font_ttf.sfntLooksSane(roboto_ttf[0..n]));
+        try std.testing.expectError(error.FontDecodeFailed, decodeFont("ttf", roboto_ttf[0..n], &params, std.testing.allocator));
+    }
+}
+
+test "font: GPOS-only kerning (Roboto) is baked into kern pairs" {
+    const params = FontBakeParams{ .pixel_height = 32, .atlas_width = 256, .atlas_height = 256 };
+    const d = try decodeFont("ttf", roboto_ttf, &params, std.testing.allocator);
+    defer freeDecodedFont(std.testing.allocator, d);
+    try std.testing.expect(d.kerning.len > 0);
+    try std.testing.expect(font_ttf.kernAdvance(d.kerning, 'A', 'V') < 0);
+    try std.testing.expect(font_ttf.kernAdvance(d.kerning, 'T', 'o') < 0);
+    // Kerning tightens "AV" relative to the sum of the two advances.
+    const face = faceFromDecoded(d, 1);
+    const a = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, 'A').?].advance;
+    const v = d.glyphs[font_ttf.glyphIndexFor(d.codepoint_index, 'V').?].advance;
+    try std.testing.expect(font_ttf.measureText(face, "AV", 32) < a + v);
+}
+
 test "font: nextCodepoint decodes UTF-8 and maps bad bytes to U+FFFD" {
     const s = "Añ\xff€";
     var i: usize = 0;
