@@ -136,7 +136,8 @@ pub fn build(b: *std.Build) void {
     const input_tests = b.addTest(.{ .root_module = input_mod });
     input_tests.root_module.linkLibrary(glfw_artifact);
     const native_input = target.result.os.tag == host_target.result.os.tag and
-        target.result.cpu.arch == host_target.result.cpu.arch;
+        target.result.cpu.arch == host_target.result.cpu.arch and
+        target.result.abi == host_target.result.abi;
     if (native_input) {
         test_step.dependOn(&b.addRunArtifact(input_tests).step);
     } else {
