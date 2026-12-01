@@ -382,7 +382,7 @@ fn initGpu() void {
         return;
     };
 
-    io_threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
+    if (io_threaded == null) io_threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
     const io = io_threaded.?.io();
 
     const adapter_resp = instance.?.requestAdapterSync(&wgpu.RequestAdapterOptions{
@@ -421,6 +421,8 @@ fn initGpu() void {
     queue = device.?.getQueue() orelse return;
 
     // Which non-vsync present modes this surface offers, for `setVsync(false)`.
+    immediate_supported = false;
+    mailbox_supported = false;
     var caps: wgpu.SurfaceCapabilities = undefined;
     if (surface.?.getCapabilities(adapter, &caps) == .success) {
         defer caps.freeMembers();
@@ -956,6 +958,8 @@ fn waitForFrameCap() void {
         return;
     }
     const remaining = budget - (now - frame_cap_start);
+    // initGpu creates it, but a failed init can return before that.
+    if (io_threaded == null) io_threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
     if (io_threaded) |*t| {
         const ns: i96 = @intFromFloat(remaining * std.time.ns_per_s);
         t.io().sleep(std.Io.Duration.fromNanoseconds(ns), .awake) catch {};
@@ -975,10 +979,11 @@ pub fn beginFrame() void {
 /// then replay the ordered draw-segment stream so shapes and sprites
 /// composite in strict painter's (submission) order, submit, present.
 pub fn endFrame() void {
-    if (!gpu_ready) return;
     // Declared first so it runs last: after the present below, and also when
-    // no swapchain texture was available (minimized), so that loop does not spin.
+    // the GPU failed to initialise or no swapchain texture was available
+    // (minimized), so those loops do not spin.
     defer waitForFrameCap();
+    if (!gpu_ready) return;
 
     const frame = gfx.consumeFrame();
 
