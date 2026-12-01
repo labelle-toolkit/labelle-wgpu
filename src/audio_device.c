@@ -18,6 +18,12 @@
 #define MA_NO_RESOURCE_MANAGER
 #define MA_NO_NODE_GRAPH
 #define MA_NO_ENGINE
+// No null backend: without a real output device miniaudio would otherwise
+// fall back to its null device, which still pulls frames on a timer. Then the
+// open "succeeds", the no-device warning never fires and `framesMixed` (the
+// `audio-probe` evidence) counts frames that went nowhere. Unlike bgfx's TU,
+// a failed open here must mean "no real device".
+#define MA_NO_NULL
 
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
