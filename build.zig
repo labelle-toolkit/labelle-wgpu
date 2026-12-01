@@ -595,7 +595,8 @@ fn emscriptenSysroot(b: *std.Build) ?std.Build.LazyPath {
 /// `src/web/wgpu.zig` against the webgpu.h of the emdawnwebgpu port in
 /// `$EMSDK`'s emscripten cache (struct layouts and the enum/flag values the
 /// backend uses; see src/web/abi_check.zig). Opt-in: it needs an activated
-/// EMSDK that has fetched the port (any emcc link of the example does).
+/// EMSDK that has fetched the port (any emcc link of the example does). The
+/// port is read from `EM_CACHE` when that is set.
 fn addWebAbiCheck(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, wgpu_web_mod: *std.Build.Module) void {
     const step = b.step("web-abi-check", "Check src/web/wgpu.zig against emdawnwebgpu's webgpu.h (needs EMSDK with the port fetched)");
     // Reads the environment at configure time.
@@ -605,7 +606,10 @@ fn addWebAbiCheck(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         step.dependOn(&b.addFail("web-abi-check: set EMSDK to an activated emsdk").step);
         return;
     }
-    const cache = b.pathJoin(&.{ emsdk, "upstream", "emscripten", "cache" });
+    // Emscripten's cache: `EM_CACHE` when set (as emcc and
+    // `emscriptenSysroot` use it), else the SDK's own.
+    const em_cache = b.graph.environ_map.get("EM_CACHE") orelse "";
+    const cache = if (em_cache.len != 0) em_cache else b.pathJoin(&.{ emsdk, "upstream", "emscripten", "cache" });
     const translate = b.addTranslateC(.{
         .root_source_file = b.graph.cwdRelativePath(b.pathJoin(&.{ cache, "ports", "emdawnwebgpu", "emdawnwebgpu_pkg", "webgpu", "include", "webgpu", "webgpu.h" })),
         .target = target,

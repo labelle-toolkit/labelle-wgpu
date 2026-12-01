@@ -553,6 +553,8 @@ fn initGpuWeb() void {
     };
     surface = instance.?.createSurface(&.{ .next_in_chain = &source.chain }) orelse {
         log.warn("WebGPU surface creation for {s} failed; rendering disabled", .{web.canvas_selector});
+        instance.?.release();
+        instance = null;
         return;
     };
     _ = instance.?.requestAdapter(&.{ .compatible_surface = surface }, .{ .callback = onWebAdapter, .userdata1 = webGenerationToken() });
@@ -622,7 +624,24 @@ fn onWebDeviceLost(
     if (reason == .destroyed or reason == .callback_cancelled) return;
     if (!webGenerationCurrent(generation)) return;
     gpu_ready = false;
-    log.warn("WebGPU device lost (reason {d}): {s}", .{ @backingInt(reason), message.toSlice() orelse "?" });
+    // Recreate everything from the next `endFrame`, not from here: with
+    // AllowSpontaneous this callback may fire inside another WebGPU call.
+    web_device_lost = true;
+    log.warn("WebGPU device lost (reason {d}): {s}; recreating it", .{ @backingInt(reason), message.toSlice() orelse "?" });
+}
+
+/// Set by `onWebDeviceLost` for the current device; `endFrame` then releases
+/// the GPU objects and requests a new adapter and device (`initGpuWeb` bumps
+/// the generation, so late callbacks from the lost device are ignored).
+/// Textures come back on their own: the slots keep their CPU pixels and the
+/// GPU copies are created lazily.
+var web_device_lost = false;
+
+fn recoverWebDevice() void {
+    web_device_lost = false;
+    releaseGpuObjects();
+    gpu_ready = false;
+    initGpuWeb();
 }
 
 fn onWebUncapturedError(
@@ -973,6 +992,27 @@ fn initWindowWeb(width_px: i32, height_px: i32) void {
 }
 
 pub fn closeWindow() void {
+    releaseGpuObjects();
+    if (comptime is_web) {
+        // Invalidate a still-pending adapter/device request.
+        web_init_generation +%= 1;
+        web_device_lost = false;
+    } else {
+        if (glfw_window) |win| win.destroy();
+        glfw.terminate();
+    }
+    glfw_window = null;
+    // The GPU resources above are released — mark not-ready so a stray
+    // `endFrame`/`ensureSurface` after close (or before a re-init's `initGpu`)
+    // hits the `if (!gpu_ready) return` guard instead of touching freed handles.
+    gpu_ready = false;
+}
+
+/// Release the GPU objects `closeWindow` owns. On the web this also drops the
+/// device-level objects (shape pipeline and buffers, queue, device, instance),
+/// because the page can open a window again or recover from a lost device,
+/// and the next init would otherwise overwrite live handles.
+fn releaseGpuObjects() void {
     // Release lazily-created GPU textures + their views / bind groups.
     for (&gpu_textures) |*slot| {
         if (slot.*) |gt| {
@@ -1015,17 +1055,19 @@ pub fn closeWindow() void {
         surface = null;
     }
     if (comptime is_web) {
-        // Invalidate a still-pending adapter/device request.
-        web_init_generation +%= 1;
-    } else {
-        if (glfw_window) |win| win.destroy();
-        glfw.terminate();
+        if (shape_pipeline) |p| p.release();
+        if (vertex_buffer) |b| b.release();
+        if (index_buffer) |b| b.release();
+        if (queue) |q| q.release();
+        if (device) |d| d.release();
+        if (instance) |i| i.release();
+        shape_pipeline = null;
+        vertex_buffer = null;
+        index_buffer = null;
+        queue = null;
+        device = null;
+        instance = null;
     }
-    glfw_window = null;
-    // The GPU resources above are released — mark not-ready so a stray
-    // `endFrame`/`ensureSurface` after close (or before a re-init's `initGpu`)
-    // hits the `if (!gpu_ready) return` guard instead of touching freed handles.
-    gpu_ready = false;
 }
 
 // ── Canonical window contract (labelle-core `assertWindow`) ──────────────
@@ -1190,6 +1232,9 @@ pub fn endFrame() void {
     // Drain the draw list even when nothing can be drawn (the web device is
     // still being created, or GPU init failed), so it never piles up.
     const frame = gfx.consumeFrame();
+    if (comptime is_web) {
+        if (web_device_lost) recoverWebDevice();
+    }
     if (!gpu_ready) return;
 
     var surface_texture: wgpu.SurfaceTexture = undefined;

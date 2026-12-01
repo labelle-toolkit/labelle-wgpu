@@ -118,9 +118,14 @@ fn gameFrame() callconv(.c) void {
     // settings checkbox must follow. Same double gate as the desktop
     // template, so older backends and engines still build.
     if (comptime @hasDecl(window, "setFullscreen") and @hasDecl(@TypeOf(g), "takeFullscreenRequest")) {
-        if (g.takeFullscreenRequest()) |on| window.setFullscreen(on);
+        // The browser grants a request later (during a user gesture), so
+        // `isFullscreen()` still reads the old state in the frame that asked:
+        // syncing then would undo the engine's desired flag. Sync from the
+        // next frame on, which still follows Esc and the browser's own UI.
+        const requested = g.takeFullscreenRequest();
+        if (requested) |on| window.setFullscreen(on);
         if (comptime @hasDecl(window, "isFullscreen") and @hasDecl(@TypeOf(g), "syncFullscreen")) {
-            g.syncFullscreen(window.isFullscreen());
+            if (requested == null) g.syncFullscreen(window.isFullscreen());
         }
         // iPhone Safari (and an iframe without `allowfullscreen`) can't go
         // fullscreen at all: report it so the settings UI greys the option out.
