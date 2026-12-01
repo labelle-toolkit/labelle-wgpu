@@ -604,9 +604,19 @@ fn renderHud() void {
 
 // ── Frame ─────────────────────────────────────────────────────────────
 
+/// Web: requestAnimationFrame follows the display (120 Hz panels too), not
+/// the 60 FPS cap desktop gets from `setTargetFPS`, so step the 60 Hz
+/// simulation from measured time (at most 4 steps after a stall).
+var sim_accum: f64 = 0;
+
 fn frame() callconv(.c) void {
     // --- Update ---
-    update();
+    if (is_web) {
+        sim_accum = @min(sim_accum + window.frameDuration(), 4 * DT);
+        while (sim_accum >= DT) : (sim_accum -= DT) update();
+    } else {
+        update();
+    }
 
     // --- Render ---
     window.beginFrame();

@@ -47,6 +47,7 @@ var touch_x: f32 = 0;
 var touch_y: f32 = 0;
 
 var canvas: [:0]const u8 = "#canvas";
+var registered = false;
 
 // ── Emscripten html5.h (byte-faithful to emscripten 4.x) ───────────────
 const MouseEvent = extern struct {
@@ -151,6 +152,10 @@ extern "c" fn emscripten_get_element_css_size(target: [*:0]const u8, w: *f64, h:
 /// window (keyboard, blur). Called once by window.zig's web `initWindow`, the
 /// counterpart of the desktop `setWindow`.
 pub fn initWebInput(canvas_selector: [:0]const u8) void {
+    // Emscripten adds a listener per registration: register once, so a
+    // close→reopen doesn't double every event.
+    if (registered) return;
+    registered = true;
     canvas = canvas_selector;
     const c = canvas.ptr;
     _ = emscripten_set_mousemove_callback_on_thread(c, null, true, onMouseMove, calling_thread);

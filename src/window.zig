@@ -573,7 +573,7 @@ fn onWebAdapter(
     const device_desc = wgpu.DeviceDescriptor{
         .required_feature_count = if (astc_supported) required_features.len else 0,
         .required_features = &required_features,
-        .device_lost_callback_info = .{ .callback = onWebDeviceLost },
+        .device_lost_callback_info = .{ .callback = onWebDeviceLost, .userdata1 = webGenerationToken() },
         .uncaptured_error_callback_info = .{ .callback = onWebUncapturedError },
     };
     _ = adapter.requestDevice(&device_desc, .{ .callback = onWebDevice, .userdata1 = adapter, .userdata2 = webGenerationToken() });
@@ -608,11 +608,13 @@ fn onWebDeviceLost(
     _: *const ?*wgpu.Device,
     reason: wgpu.DeviceLostReason,
     message: wgpu.StringView,
-    _: ?*anyopaque,
+    generation: ?*anyopaque,
     _: ?*anyopaque,
 ) callconv(.c) void {
-    // Destroyed / cancelled are our own teardown, not an error.
+    // Destroyed / cancelled are our own teardown, not an error, and a device
+    // from a previous window must not touch the current one's state.
     if (reason == .destroyed or reason == .callback_cancelled) return;
+    if (!webGenerationCurrent(generation)) return;
     gpu_ready = false;
     log.warn("WebGPU device lost (reason {d}): {s}", .{ @backingInt(reason), message.toSlice() orelse "?" });
 }

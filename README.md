@@ -47,7 +47,7 @@ EMSDK=/path/to/emsdk zig build -Dtarget=wasm32-emscripten   # zig-out/web/wgpu-d
 cd zig-out/web && python3 -m http.server 8000                 # open http://localhost:8000/wgpu-demo.html
 ```
 
-Needs emcc 4.0.10 or newer (from `EMSDK`, or the lazy `emsdk` package once `emsdk install latest` has run in it) and a browser with WebGPU (verified in Chrome on macOS). The first link downloads Emscripten's `emdawnwebgpu` port.
+Needs emcc 4.0.23 (from `EMSDK`, or the lazy `emsdk` package once `emsdk install latest` has run in it). `src/web/wgpu.zig` is laid out against the emdawnwebgpu port that emcc 4.0.23 pins; with another emcc, run `zig build web-abi-check -Dtarget=wasm32-emscripten` first, since a different port header can link and then misbehave at run time. It also needs a browser with WebGPU (verified in Chrome on macOS). The first link downloads Emscripten's `emdawnwebgpu` port.
 
 How it works:
 

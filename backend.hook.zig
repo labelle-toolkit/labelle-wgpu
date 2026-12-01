@@ -18,8 +18,10 @@
 //! knobs) with the WebGPU flag set instead of bgfx's WebGL2 one:
 //!   * `--use-port=emdawnwebgpu` — Dawn's webgpu.h implementation for
 //!     Emscripten, which the backend's `src/web/wgpu.zig` binds to. Emscripten
-//!     fetches the pinned port on first use (needs emcc >= 4.0.10; network on
-//!     the first link, then it is cached in the emscripten cache).
+//!     fetches the pinned port on first use (network on the first link, then
+//!     it is cached in the emscripten cache). The binding is laid out against
+//!     the port emcc 4.0.23 pins (the port itself needs emcc >= 4.0.10); with
+//!     another emcc, check it with `zig build web-abi-check`.
 //!   * `-sDEFAULT_TO_CXX=1` — the port is C++ and refuses a C link.
 //!   * memory growth + a 512 KB stack (the bgfx values).
 //! No WebGL flags, no GLFW emulation and no ASYNCIFY: adapter/device creation
@@ -292,9 +294,13 @@ fn emccEnvironmentKey(key: []const u8) bool {
         if (std.mem.startsWith(u8, key, prefix)) return true;
     }
     for ([_][]const u8{
-        "PATH",              "HOME",                       "USERPROFILE",       "SYSTEMROOT", "WINDIR", "COMSPEC",
-        "PATHEXT",           "TMP",                        "TEMP",              "TMPDIR",     "LANG",   "LD_LIBRARY_PATH",
+        "PATH",              "HOME",                       "USERPROFILE",       "SYSTEMROOT",         "WINDIR",         "COMSPEC",
+        "PATHEXT",           "TMP",                        "TEMP",              "TMPDIR",             "LANG",           "LD_LIBRARY_PATH",
         "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "SOURCE_DATE_EPOCH",
+        // emcc downloads the emdawnwebgpu port on first use (Python urllib):
+        // keep the user's proxy and CA settings.
+        "HTTP_PROXY",         "HTTPS_PROXY",    "NO_PROXY",
+        "ALL_PROXY",         "SSL_CERT_FILE",              "SSL_CERT_DIR",      "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
     }) |name| {
         if (std.ascii.eqlIgnoreCase(key, name)) return true;
     }
@@ -511,5 +517,5 @@ test "needsDepActivation: only the unactivated dependency fallback" {
 
 test "emcc environment excludes CI identity and keeps toolchain inputs" {
     for ([_][]const u8{ "GITHUB_RUN_ID", "CI_JOB_TOKEN", "EM_CONFIG" }) |key| try testing.expect(!emccEnvironmentKey(key));
-    for ([_][]const u8{ "PATH", "HOME", "EM_CACHE", "EMCC_CFLAGS", "LLVM_ROOT" }) |key| try testing.expect(emccEnvironmentKey(key));
+    for ([_][]const u8{ "PATH", "HOME", "EM_CACHE", "EMCC_CFLAGS", "LLVM_ROOT", "https_proxy", "SSL_CERT_FILE" }) |key| try testing.expect(emccEnvironmentKey(key));
 }
