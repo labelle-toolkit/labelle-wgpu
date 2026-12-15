@@ -14,7 +14,7 @@
 //! WASM (browser WebGPU). The target is the static triple `wasm32-emscripten`.
 //! `post_wire`'s wasm arm adds the `emcc` link of the game's static lib into
 //! `web/<name>.{html,js,wasm}`, mirroring labelle-bgfx's wasm arm (same emsdk
-//! contract, same EM_CONFIG pin, same link-opt / editor-preview / pthread
+//! contract, same EM_CONFIG pin, same link-opt / pthread
 //! knobs) with the WebGPU flag set instead of bgfx's WebGL2 one:
 //!   * `--use-port=emdawnwebgpu` — Dawn's webgpu.h implementation for
 //!     Emscripten, which the backend's `src/web/wgpu.zig` binds to. Emscripten
@@ -74,8 +74,6 @@ pub const HookContext = struct {
     platform: Platform,
     ios_sdk_path: ?[]const u8,
     android_target_sdk: ?u32,
-    /// Editor-preview build (wasm only): keep the `editor_*` exports.
-    editor_preview: bool = false,
     /// Threaded web build (wasm only): link Emscripten pthreads.
     wasm_threads: bool = false,
 };
@@ -117,17 +115,6 @@ pub const wasm_webgpu_port_arg = "--use-port=emdawnwebgpu";
 /// emdawnwebgpu is C++ and errors out on a C link ("Link using em++ (or emcc
 /// -sDEFAULT_TO_CXX)"); the game lib itself is Zig, so emcc links as C++.
 pub const wasm_link_as_cxx_arg = "-sDEFAULT_TO_CXX=1";
-
-/// Editor-preview exports — identical list and rules to labelle-bgfx (`_main`
-/// first; only added on an editor-preview generation, since emcc hard-errors
-/// on exported symbols that don't exist).
-pub const wasm_editor_exported_functions_arg =
-    "-sEXPORTED_FUNCTIONS=_main,_editor_alloc,_editor_free,_editor_pause,_editor_step," ++
-    "_editor_set_scene,_editor_load_scene,_editor_set_entity_position,_editor_pick," ++
-    "_editor_scene_digest,_editor_set_camera,_editor_release_camera,_editor_set_state," ++
-    "_editor_load_animation_def,_editor_reload_prefab";
-pub const wasm_editor_exported_runtime_methods_arg =
-    "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8";
 
 /// Emscripten pthreads link args for a threaded build (labelle-web#24), as in
 /// labelle-bgfx. Untested with wgpu: emdawnwebgpu is used from the main
@@ -210,7 +197,6 @@ pub const EmLinkOptions = struct {
     /// The emsdk dependency, or null when a valid `EMSDK` is set (then the
     /// package is never fetched). Falling back without one panics.
     emsdk: ?*std.Build.Dependency,
-    editor_preview: bool = false,
     wasm_threads: bool = false,
     link_opt: WasmLinkOpt = .default,
 };
@@ -381,10 +367,6 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     emcc.addArg(wasm_link_as_cxx_arg);
     emcc.addArg(wasm_allow_memory_growth_arg);
     emcc.addArg(wasm_stack_size_arg);
-    if (options.editor_preview) {
-        emcc.addArg(wasm_editor_exported_functions_arg);
-        emcc.addArg(wasm_editor_exported_runtime_methods_arg);
-    }
     emcc.addArgs(pthreadArgs(options.wasm_threads));
     for (options.lib_main.getCompileDependencies(false)) |dep| {
         if (dep.kind == .lib) emcc.addArtifactArg2(dep, .{});
@@ -418,7 +400,6 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
                 .optimize = ctx.optimize,
                 .lib_main = ctx.root_artifact,
                 .emsdk = emsdk,
-                .editor_preview = ctx.editor_preview,
                 .wasm_threads = ctx.wasm_threads,
                 .link_opt = link_opt,
             });
@@ -448,10 +429,6 @@ test "wasm emcc args: emdawnwebgpu port, C++ link, memory growth, 512 KB stack" 
     try testing.expectEqualStrings("-sDEFAULT_TO_CXX=1", wasm_link_as_cxx_arg);
     try testing.expectEqualStrings("-sALLOW_MEMORY_GROWTH=1", wasm_allow_memory_growth_arg);
     try testing.expectEqualStrings("-sSTACK_SIZE=524288", wasm_stack_size_arg);
-}
-
-test "editor-preview exports: _main first" {
-    try testing.expect(std.mem.startsWith(u8, wasm_editor_exported_functions_arg, "-sEXPORTED_FUNCTIONS=_main,"));
 }
 
 test "wasm link opt: default mapping and explicit levels" {

@@ -6,7 +6,7 @@
     const glfw_artifact = backend_dep.artifact("glfw");
 
     // Unify the app core onto the transitive `sdl_gamepad` desktop gamepad
-    // source (same diamond as bgfx/raylib/sokol). With `.gamepad = .auto` the
+    // source (same diamond as bgfx/raylib). With `.gamepad = .auto` the
     // wgpu `input` module routes its gamepad getters through `sdl_gamepad`,
     // which imports core under the `labelle_core` underscore key. `if` guard:
     // the import is absent with `.gamepad = .none`. See labelle-assembler#271.
