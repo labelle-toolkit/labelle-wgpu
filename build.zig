@@ -142,7 +142,7 @@ pub fn build(b: *std.Build) void {
     input_opts.addOption(bool, "gamepad_hidapi", gamepad_hidapi);
 
     // Shared windowless-SDL desktop gamepad source (labelle-sdl-gamepad), the
-    // same package labelle-bgfx/raylib/sokol use. Imported under the
+    // same package labelle-bgfx/raylib use. Imported under the
     // `sdl_gamepad` key by `input.zig`. It imports labelle-core under the
     // `labelle_core` key through its own pin; in a generated game the
     // assembler's core-diamond walk (rooted at `backend_input`) overrides that

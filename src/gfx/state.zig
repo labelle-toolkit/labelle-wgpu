@@ -30,7 +30,7 @@ var screen_h: i32 = 600;
 // by window.zig via `setDesignSize`. NDC is computed against THIS, then
 // aspect-fit into the physical framebuffer — so the game renders correctly
 // (letterboxed) on any device surface, not just one that happens to equal
-// the design size. Mirrors the bgfx/sokol backends' state.zig.
+// the design size. Mirrors the bgfx backend's state.zig.
 var design_w: i32 = 800;
 var design_h: i32 = 600;
 // Aspect-preserving design→physical fit, recomputed on any size change.
@@ -70,8 +70,8 @@ pub fn setScreenSize(w: i32, h: i32) void {
 /// pixels. The camera's `framebufferToWorld` calls this (guarded by
 /// `@hasDecl`) so clicks land correctly on HiDPI/Retina; without it the
 /// camera treats framebuffer pixels as design pixels and is off by the
-/// pillarbox bars + the design→physical scale. Mirrors the bgfx/sokol
-/// backends.
+/// pillarbox bars + the design→physical scale. Mirrors the bgfx
+/// backend.
 pub fn screenToDesign(px: f32, py: f32) Vector2 {
     const sw: f32 = @floatFromInt(screen_w);
     const sh: f32 = @floatFromInt(screen_h);
@@ -106,7 +106,7 @@ pub fn physicalHeight() i32 {
 }
 
 /// Inverse of `screenToDesign`: design-pixel → physical-pixel inside the
-/// fitted canvas. Kept for parity with the bgfx/sokol backends.
+/// fitted canvas. Kept for parity with the bgfx backend.
 pub fn designToPhysical(pos: Vector2) Vector2 {
     const sw: f32 = @floatFromInt(screen_w);
     const sh: f32 = @floatFromInt(screen_h);
@@ -177,7 +177,7 @@ pub fn endMode2D() void {
 }
 
 // Backend contract: return the DESIGN canvas so engine/camera math stays
-// resolution-independent (matches the bgfx/sokol backends). Physical size
+// resolution-independent (matches the bgfx backend). Physical size
 // lives in screen_w/h and is used only for the fit scale.
 pub fn getScreenWidth() i32 {
     return design_w;
@@ -197,8 +197,8 @@ pub fn setDesignSize(w: i32, h: i32) void {
     recomputeFitScale();
 }
 
-/// Design (logical) canvas dimensions — parity with the bgfx/sokol
-/// backends' public surface.
+/// Design (logical) canvas dimensions — parity with the bgfx backend's
+/// public surface.
 pub fn getDesignWidth() i32 {
     return design_w;
 }
