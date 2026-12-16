@@ -12,12 +12,12 @@ In a labelle project's `project.labelle`:
 
 ```zig
 .backend = .wgpu,
-.backend_package = .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.8.0" },
+.backend_package = .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.8.1" },
 ```
 
 Requires Zig 0.17.1 (labelle CLI 5.0.0 or newer, engine 5.x). The Zig 0.16 line stays on the `zig-0.16` branch (v0.3.0).
 
-With labelle-assembler 0.130.0 or newer, `.backend = .wgpu` alone resolves to 0.6.0. Keep the `.backend_package` line to get 0.8.0 and the browser build.
+With labelle-assembler 0.130.0 or newer, `.backend = .wgpu` alone resolves to 0.6.0. Keep the `.backend_package` line to get 0.8.1 and the browser build.
 
 Renders with 4x MSAA and vsync (`fifo`). Audio plays through miniaudio (WAV, OGG, MP3), and TTF/OTF fonts load through the font-atlas seam. `setVsync(false)` switches to `immediate` or `mailbox` when the surface offers one, and the project's `fps` caps the loop.
 
