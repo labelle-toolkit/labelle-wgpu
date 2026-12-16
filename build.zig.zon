@@ -51,7 +51,7 @@
         // Lazy: desktop builds, and web builds with a valid EMSDK, never fetch it.
         .emsdk = .{
             .url = "git+https://github.com/emscripten-core/emsdk?ref=4.0.23#c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56",
-            .hash = "N-V-__8AAJFTCgBTi9iKR3HoGnVX41z-5pcivsXlBCusoNTb",
+            .hash = "N-V-__8AAHQFEABC8QdfXNl_LRxXIKI8ELtz4eZ9Yht7K6m2",
             .lazy = true,
         },
     },
