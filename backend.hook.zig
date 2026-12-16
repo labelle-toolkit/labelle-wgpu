@@ -105,7 +105,7 @@ fn depPathString(b: *std.Build, dep: *std.Build.Dependency, sub_path: []const u8
 // ── wasm emcc link ──────────────────────────────────────────────────────
 
 /// Emscripten defaults to a 64 KB C stack, which the engine's scene load
-/// overflows. Same value as labelle-bgfx/raylib.
+/// overflows. Same value as labelle-bgfx.
 pub const wasm_stack_size_arg = "-sSTACK_SIZE=524288";
 /// Let the wasm heap grow at runtime.
 pub const wasm_allow_memory_growth_arg = "-sALLOW_MEMORY_GROWTH=1";

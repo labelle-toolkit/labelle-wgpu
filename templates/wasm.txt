@@ -139,7 +139,7 @@ fn gameFrame() callconv(.c) void {
 // translate-c rejects recent emsdk headers (multi-arg
 // `__attribute__((deprecated("msg1","msg2")))`, translate-c issue #306). We only
 // need the main-loop entry; emcc resolves the symbol at link time. Mirrors the
-// raylib wasm template.
+// labelle-bgfx wasm template.
 extern "c" fn emscripten_set_main_loop(
     func: *const fn () callconv(.c) void,
     fps: c_int,
@@ -150,7 +150,7 @@ pub fn main() !void {
     // Use c_allocator for Emscripten — it delegates to emscripten's malloc/free
     // which respects ALLOW_MEMORY_GROWTH. page_allocator uses wasm memory.grow
     // directly and conflicts with emscripten's memory management. Mirrors the
-    // raylib wasm template.
+    // labelle-bgfx wasm template.
     const allocator = std.heap.c_allocator;
     g_allocator = allocator;
 

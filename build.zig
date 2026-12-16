@@ -1,7 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 // SDL2 link + the one-line "SDL2 not found" failure (labelle-cli#471 S2).
-// Same file as labelle-bgfx / labelle-raylib.
+// Started as a copy of labelle-bgfx's `sdl2_link.zig`.
 const sdl2_link = @import("sdl2_link.zig");
 // Which emsdk the wasm C compiles take their sysroot from (see `emscriptenSysroot`).
 const emsdk_source = @import("emsdk_source.zig");
@@ -142,7 +142,7 @@ pub fn build(b: *std.Build) void {
     input_opts.addOption(bool, "gamepad_hidapi", gamepad_hidapi);
 
     // Shared windowless-SDL desktop gamepad source (labelle-sdl-gamepad), the
-    // same package labelle-bgfx/raylib use. Imported under the
+    // same package labelle-bgfx uses. Imported under the
     // `sdl_gamepad` key by `input.zig`. It imports labelle-core under the
     // `labelle_core` key through its own pin; in a generated game the
     // assembler's core-diamond walk (rooted at `backend_input`) overrides that

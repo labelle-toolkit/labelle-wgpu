@@ -199,7 +199,7 @@ pub fn getTouchId(index: u32) u64 {
 // which already reports the canonical numbering. SDL triggers read [0,1].
 //
 // `.gamepad = .none`: GLFW gamepad state, translated to the engine's canonical
-// raylib-compatible numbering: buttons [0,17], axes [0,5] (LX, LY, RX, RY, LT, RT). Same mapping
+// numbering: buttons [0,17], axes [0,5] (LX, LY, RX, RY, LT, RT). Same mapping
 // as labelle-bgfx's GLFW path, so a game reads the same codes on both
 // backends. The two "trigger as button" codes (10 = LEFT_TRIGGER_2, 12 =
 // RIGHT_TRIGGER_2) come from the analog trigger axes.

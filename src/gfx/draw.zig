@@ -196,7 +196,7 @@ pub fn drawPoly(center_x: f32, center_y: f32, sides: i32, radius: f32, rotation:
     const base: u32 = @intCast(batch.shapeVertexCount());
     const index_start: u32 = @intCast(batch.shapeIndexCount());
 
-    // Convert rotation from degrees to radians (consistent with drawTexturePro / raylib convention)
+    // Convert rotation from degrees to radians (callers pass degrees, as in drawTexturePro)
     const rot_rad = rotation * std.math.pi / 180.0;
 
     // Center vertex

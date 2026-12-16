@@ -18,7 +18,7 @@
 //! exactly as before. A library dir a consumer adds to its own exe is not
 //! visible here either; on Windows, point `LABELLE_SDL2_LIB` at it instead.
 //!
-//! The file is kept identical in labelle-bgfx and labelle-raylib.
+//! Started as a copy of the same file in labelle-bgfx.
 const std = @import("std");
 const builtin = @import("builtin");
 

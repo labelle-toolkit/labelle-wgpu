@@ -931,7 +931,7 @@ pub fn initWindow(width_px: i32, height_px: i32, title: [:0]const u8) void {
     // `height()` window-contract decls.)
     // Reset per-window contract state so a close→reopen starts clean (else a
     // prior `requestQuit` would close the new window immediately + the first
-    // `frameDuration` would be a huge time-since-old-baseline). Mirrors raylib.
+    // `frameDuration` would be a huge time-since-old-baseline).
     quit_requested = false;
     last_frame_time = 0;
     frame_cap_start = 0;
@@ -1257,7 +1257,7 @@ pub fn endFrame() void {
 /// each segment switches the pipeline/buffers for its kind and draws its
 /// index range. Draw order now follows per-call submission order via the
 /// segment stream — a shape can composite over a sprite within one frame,
-/// matching the immediate (raylib) backends. Sprite segments retain the
+/// matching immediate-mode backends. Sprite segments retain the
 /// same contiguous same-texture coalescing as before.
 fn submitFrame(texture: *wgpu.Texture, frame: gfx.Frame) void {
     const view = texture.createView(null) orelse return;
@@ -1500,7 +1500,7 @@ fn writeCapture(c: Capture, path: []const u8) void {
 }
 
 /// Capture the next presented frame to `path` (labelle-cli#227), the same
-/// decl labelle-bgfx / labelle-raylib expose and the desktop template probes.
+/// decl labelle-bgfx exposes and the desktop template probes.
 ///
 /// Call it after drawing and before `endFrame`; that `endFrame` reads the
 /// frame back and writes the file synchronously, so it exists once
