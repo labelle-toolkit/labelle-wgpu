@@ -350,10 +350,16 @@ fn depActivateStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.
     return run;
 }
 
+/// The name of the emcc link step. labelle-web's platform hook finds the link
+/// by this name to add plugin JavaScript (`--js-library` / `--pre-js`,
+/// labelle-web#61), so it is part of the platform provider contract: renaming
+/// the step would make builds with plugin JavaScript fail.
+pub const emcc_step_name = "emcc";
+
 /// The emcc link: `lib_main` and its static-lib dependencies into
 /// `<lib_main.name>.{html,js,wasm}`, installed under `web/`.
 pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.InstallDir {
-    const emcc = std.Build.Step.Run.create(b, "emcc");
+    const emcc = std.Build.Step.Run.create(b, emcc_step_name);
     const em = emTool(b, options.emsdk);
     emcc.addFileArg2(em.exe, .{});
     pinEmConfig(emcc, em.em_config);
@@ -418,6 +424,10 @@ const testing = std.testing;
 test "emLinkStep and post_wire typecheck against std.Build" {
     _ = &emLinkStep;
     _ = &resolve_target;
+}
+
+test "the emcc link step keeps the name labelle-web's link stage finds (labelle-web#61)" {
+    try std.testing.expectEqualStrings("emcc", emcc_step_name);
 }
 
 test "HOOK_ABI_VERSION is 2 (matches manifest_v2)" {
