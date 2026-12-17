@@ -13,7 +13,7 @@
 ///   * window blur releases everything held.
 /// Callbacks fire between frames from the browser event loop; edges are
 /// accumulated there and latched by `newFrame`, so a press and release inside
-/// one frame still register. No gamepads on the web yet (bgfx has none either).
+/// one frame still register. Gamepads come from the labelle-gamepad plugin.
 pub const targets_input_contract: u32 = 1;
 const std = @import("std");
 
@@ -443,31 +443,6 @@ pub fn getTouchY(index: u32) f32 {
 
 pub fn getTouchId(index: u32) u64 {
     return if (index == 0 and touch_active) @intCast(@as(u32, @bitCast(touch_id))) else 0;
-}
-
-// ── Gamepad (not on the web yet) ──────────────────────────
-
-pub fn isGamepadAvailable(gamepad: u32) bool {
-    _ = gamepad;
-    return false;
-}
-
-pub fn isGamepadButtonDown(gamepad: u32, button: u32) bool {
-    _ = gamepad;
-    _ = button;
-    return false;
-}
-
-pub fn isGamepadButtonPressed(gamepad: u32, button: u32) bool {
-    _ = gamepad;
-    _ = button;
-    return false;
-}
-
-pub fn getGamepadAxisValue(gamepad: u32, axis: u32) f32 {
-    _ = gamepad;
-    _ = axis;
-    return 0;
 }
 
 test "codeToGlfwKey maps physical codes to GLFW key codes" {
