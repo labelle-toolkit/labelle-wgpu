@@ -10,10 +10,8 @@
     // Loop-style (owns `while (!window.shouldQuit())`). This v1 file describes the
     // DESKTOP build only; the browser (wasm32-emscripten) build is described by
     // `backend.manifest.v2.zon` (`.platforms.wasm` + `backend.hook.zig`), as for
-    // bgfx. No Android/iOS target. The backend_dep fragment takes the gamepad
-    // toggles (`gamepad_enabled`, `gamepad_hidapi`, computed with the same
-    // predicates as bgfx) and carries the `if`-guarded core-diamond override for
-    // the shared `sdl_gamepad` sub-package (desktop only).
+    // bgfx. No Android/iOS target. Gamepads come from the labelle-gamepad
+    // plugin.
     .dir_name = "wgpu",
     .dep_name = "labelle_wgpu",
     .loop_style = .loop,
@@ -23,7 +21,7 @@
         .link = "build_fragments/link.txt",
     },
     .params = .{
-        .backend_dep = .{ "gamepad_enabled", "gamepad_hidapi" },
+        .backend_dep = .{},
         .link = .{},
     },
 
@@ -39,20 +37,14 @@
     // Capabilities are one flat set for every platform (the assembler checks a
     // project's required set against it without a platform axis), so a
     // capability is declared when the backend implements it on its primary
-    // (desktop) target, as labelle-bgfx does for `.screenshots` /
-    // `.gamepad_polling` next to `.wasm`. What the browser build lacks is
+    // (desktop) target, as labelle-bgfx does for `.screenshots` next to
+    // `.wasm`. What the browser build lacks is
     // noted per entry below and in the README.
     //
     //   - `.compressed_textures` — `gfx/texture.zig` decodes the ASTC container
     //     (`isCompressed`) and uploads it GPU-native (`uploadCompressed` /
     //     `getCompressedTexture`, #341). The window submitter requests the ASTC
     //     device feature.
-    //   - `.gamepad_polling` — `input.zig` reads gamepads (buttons, axes,
-    //     rising edges) in the canonical numbering labelle-bgfx uses: through
-    //     the shared SDL source (labelle-sdl-gamepad) by default, or through
-    //     GLFW with `.gamepad = .none` (controllers GLFW has no mapping for
-    //     then read as released / 0). Desktop only: the web input module
-    //     (`src/web/input.zig`) reports no gamepads.
     //   - `.screenshots`      — `window.zig` `takeScreenshot` reads the frame
     //     back (MSAA resolve into a copyable texture → MAP_READ buffer) and
     //     writes PNG (TGA/BMP for those extensions) at exactly the requested
@@ -92,7 +84,6 @@
     //   - `.android` / `.ios` — no mobile target.
     .capabilities = .{
         .compressed_textures,
-        .gamepad_polling,
         .screenshots,
         .audio_ogg,
         .fonts,

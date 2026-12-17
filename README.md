@@ -23,11 +23,7 @@ Renders with 4x MSAA and vsync (`fifo`). Audio plays through miniaudio (WAV, OGG
 
 ## Gamepads
 
-With `.gamepad = .auto` gamepads come from the shared windowless-SDL source ([labelle-sdl-gamepad](https://github.com/labelle-toolkit/labelle-sdl-gamepad)), the same one labelle-bgfx uses, so the build links SDL2: install it with `brew install sdl2` on macOS or `libsdl2-dev` on Debian/Ubuntu; on Windows point `LABELLE_SDL2_LIB` at the directory holding `SDL2.dll`. `.gamepad_hidapi = true` also turns on SDL's raw-HID drivers (Switch-mode Nintendo and 8BitDo pads), at the cost of a few seconds' stall when such a pad connects on some platforms.
-
-With `.gamepad = .none` (what an unset `.gamepad` means for wgpu from labelle-assembler 0.130.0 on, as for bgfx) no SDL is linked and gamepads are read through GLFW's gamepad mappings; a controller GLFW cannot map (for example a Switch Pro controller in Switch mode) then reads as released.
-
-Building the package directly, the same switches are `-Dgamepad_enabled=false` and `-Dgamepad_hidapi=true`.
+This backend has no gamepad code. A game that wants controllers declares the [labelle-gamepad](https://github.com/labelle-toolkit/labelle-gamepad) plugin.
 
 `labelle run --screenshot=<path> [--after=<dur>]` writes the frame at exactly `<path>`: PNG, or TGA/BMP when the path ends in `.tga`/`.bmp`. `--headless` hides the window (a display server is still needed), `--uncapped` turns vsync and the `fps` cap off, and `--ticks=N` exits after N frames. The demo in `example/` takes the same `LABELLE_SCREENSHOT_PATH` / `LABELLE_HEADLESS` variables.
 
@@ -47,7 +43,7 @@ zig build test          # host-target unit tests (WAV parser + module compile)
 cd example && zig build  # the demo (macOS: links Metal/QuartzCore/Foundation)
 ```
 
-On Linux, build with the GLFW and SDL2 dependencies listed in [CI](.github/workflows/ci.yml). Run `zig build run` from `example/` in an X11 or Wayland session with a Vulkan driver available.
+On Linux, build with the GLFW dependencies listed in [CI](.github/workflows/ci.yml). Run `zig build run` from `example/` in an X11 or Wayland session with a Vulkan driver available.
 
 ## Web
 
@@ -88,7 +84,6 @@ What the browser build has:
 | TTF/OTF fonts (`.fonts`) | Yes. stb_truetype is compiled with the sysroot. |
 | Audio, WAV/OGG/MP3 (`.audio_ogg`) | Yes, through miniaudio's Web Audio backend (a ScriptProcessorNode, so no threads or COOP/COEP headers). Browsers start it on the first click, touch or key press. |
 | Screenshots (`.screenshots`) | No. `takeScreenshot` is a no-op: the readback waits on a buffer map, and a browser frame can't block on that. |
-| Gamepads (`.gamepad_polling`) | No. The web input reports none, and SDL is never resolved for wasm. |
 | Present modes | `fifo` only. |
 | pthread builds | Untested. |
 
