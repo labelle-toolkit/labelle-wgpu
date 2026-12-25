@@ -5,7 +5,6 @@
     // labelle-assembler's examples/wgpu before wgpu was slimmed out of it).
     // Build the backend from this checkout so CI exercises the PR's code.
     .name = "wgpu_app",
-    .backend = .wgpu,
     .backend_package = .{ .name = "wgpu", .repo = "local:../.." },
     .y_axis = .up,
     .ecs = .mock,

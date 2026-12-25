@@ -11,7 +11,7 @@ It also builds for the browser (`wasm32-emscripten`), rendering through the brow
 In a labelle project's `project.labelle`:
 
 ```zig
-.backend_package = .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.9.1" },
+.backend_package = .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.10.0" },
 ```
 
 Requires Zig 0.17.1 (labelle CLI 5.0.0 or newer, engine 5.x). The Zig 0.16 line stays on the `zig-0.16` branch (v0.3.0).
