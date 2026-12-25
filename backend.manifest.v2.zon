@@ -38,6 +38,13 @@
     // drop capability negotiation.
     .capabilities = .{ .compressed_textures, .screenshots, .audio_ogg, .fonts, .wasm },
 
+    // What THIS release needs of the packages it is built with
+    // (labelle-assembler#1050). An assembler from before the field skips it
+    // and uses its own table.
+    .requires = .{
+        .core = .{ .at_least = "3.0.0", .why = "core 3.0.0 is the first on Zig 0.17.1; an older one does not compile" },
+    },
+
     // root_alias defaults to `backend_<name>`, so the generated root imports
     // these as `backend_gfx`/`backend_input`/… exactly as the enum path does.
     .modules = .{
@@ -79,6 +86,9 @@
         .wasm = .{
             .entry = "templates/wasm.txt",
             .loop_style = .callback,
+            // The generic emscripten loop. Declared because the assembler only
+            // assumes it for a project that also has the `.backend` tag.
+            .lifecycle = .{ .preview = .callback_basic },
             .target = .{ .triple = "wasm32-emscripten" },
             .artifacts = .{},
             .dep_options = .{},
