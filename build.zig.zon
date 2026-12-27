@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x993952ebf33b101a,
     .name = .labelle_wgpu,
-    .version = "0.10.0",
+    .version = "0.10.1",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // labelle-core supplies the window/input/render contracts + behavioral
@@ -32,8 +32,8 @@
         // playback device in `src/audio_device.{zig,c}`) and the OGG/MP3/WAV
         // decoders + resampler of the `labelle-audio-decode` module.
         .labelle_audio = .{
-            .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.7.0.tar.gz",
-            .hash = "labelle_audio-0.7.0-QQRmYELHCACiVWPzRkz1YHi_w9PKmMko3J6pHmUMXnzh",
+            .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.7.1.tar.gz",
+            .hash = "labelle_audio-0.7.1-QQRmYAPHCADoquBlADpCibDzVhtB-wqiIbmTsTjlQtn3",
         },
         // emscripten sysroot for the browser build's C compiles when no valid
         // EMSDK is set (`emscriptenSysroot` in build.zig). 4.0.23, the emcc the
